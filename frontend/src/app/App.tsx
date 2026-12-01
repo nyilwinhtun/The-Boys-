@@ -4,30 +4,40 @@ import {
   Smartphone, X,
 } from 'lucide-react'
 import { registerSW } from 'virtual:pwa-register'
-import { navigation, groupLabels, mobileNavigation, type PageKey } from './navigation'
+import {
+  formatPageHash,
+  groupLabels,
+  livePages,
+  mobileNavigation,
+  navigation,
+  parsePageFromHash,
+  type PageKey,
+} from './navigation'
 import { StatusPill } from '../components/StatusPill'
 import { Dashboard } from '../features/dashboard/Dashboard'
 import { InventoryPage } from '../features/inventory/InventoryPage'
+import { StockRegistrationPage } from '../features/stock/StockRegistrationPage'
 import { WarehousePage } from '../features/warehouse/WarehousePage'
 import { SettingsPage } from '../features/settings/SettingsPage'
 import { LoginPreview } from '../features/auth/LoginPreview'
 import { ModulePlaceholder } from '../features/placeholder/ModulePlaceholder'
 
 const descriptions: Record<Exclude<PageKey, 'dashboard'>, string> = {
-  inventory: 'Product catalog, variants, IMEI tracking, quantity stock, barcode and QR workflows will be implemented in the inventory phase.',
+  inventory: 'Product catalog, variants, SKU and barcode details.',
+  stock: 'Opening stock registration and branch-specific inventory balances for each shop.',
   pos: 'The POS module will support serialized phone sales, accessory quantity sales, split payments, owner-approved discounts and offline allocation rules.',
   purchases: 'Central purchase orders, goods receiving, supplier balances and FIFO / weighted-average costing will be implemented here.',
-  warehouse: 'Main warehouse receiving, stock lots, IMEI registration, discrepancy review and inventory controls will be implemented here.',
+  warehouse: 'Shop branches and warehouse stock locations setup.',
   transfers: 'Branch requests, approvals, dispatch, in-transit tracking and receiving confirmations will be implemented here.',
   customers: 'Customer profiles, purchase history, credit limits, outstanding balances and payment collections will be implemented here.',
   accounts: 'Cash sessions, KPay / WavePay reconciliation, supplier payments, customer receipts and expenses will be implemented here.',
   reports: 'Branch comparisons, sales trends, gross profit, expenses, receivables, payables and stock valuation will be implemented here.',
   team: 'Owner, Warehouse Manager, Branch Manager, Sales Staff, Stock Staff and Accountant access rules will be implemented here.',
-  settings: 'Company setup, branch configuration, device registration, backup preferences and application settings will be implemented here.',
+  settings: 'Local database backup, restore, and branch/warehouse setup.',
 }
 
 export default function App() {
-  const [activePage, setActivePage] = useState<PageKey>('dashboard')
+  const [activePage, setActivePage] = useState<PageKey>(() => parsePageFromHash(window.location.hash))
   const [online, setOnline] = useState(navigator.onLine)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [loginPreview, setLoginPreview] = useState(false)
@@ -36,8 +46,15 @@ export default function App() {
 
   useEffect(() => {
     const updateOnline = () => setOnline(navigator.onLine)
+    const syncFromHash = () => {
+      setActivePage(parsePageFromHash(window.location.hash))
+      setMobileMenuOpen(false)
+      setLoginPreview(false)
+    }
+
     window.addEventListener('online', updateOnline)
     window.addEventListener('offline', updateOnline)
+    window.addEventListener('hashchange', syncFromHash)
 
     const updateSW = registerSW({
       immediate: true,
@@ -49,18 +66,36 @@ export default function App() {
     return () => {
       window.removeEventListener('online', updateOnline)
       window.removeEventListener('offline', updateOnline)
+      window.removeEventListener('hashchange', syncFromHash)
     }
   }, [])
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setMobileMenuOpen(false)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [mobileMenuOpen])
 
   const selectedItem = useMemo(
     () => navigation.find((item) => item.key === activePage) ?? navigation[0],
     [activePage],
   )
+  const isLiveModule = livePages.has(activePage)
 
   const selectPage = (page: PageKey) => {
     setActivePage(page)
     setMobileMenuOpen(false)
     setLoginPreview(false)
+    const targetHash = formatPageHash(page)
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash
+    }
   }
 
   if (loginPreview) return <LoginPreview onBack={() => setLoginPreview(false)} />
@@ -77,16 +112,20 @@ export default function App() {
             </div>
           </div>
 
-          <div className="mx-4 mt-5 rounded-xl border border-blue-100 bg-blue-50/70 p-3">
-            <div className="flex items-center gap-2 text-xs font-bold text-blue-950"><Smartphone size={15} /> Branch workspace</div>
+          <button
+            type="button"
+            onClick={() => selectPage('warehouse')}
+            className="mx-4 mt-5 rounded-xl border border-blue-100 bg-blue-50/70 p-3 text-left transition hover:border-blue-200 hover:bg-blue-50"
+          >
+            <div className="flex items-center gap-2 text-xs font-bold text-blue-950"><Smartphone size={15} /> Local workspace</div>
             <div className="mt-2 flex items-center justify-between">
               <div>
-                <p className="text-sm font-bold text-slate-900">BR01 · Branch A</p>
-                <p className="mt-0.5 text-[10px] text-slate-500">Initial setup preview</p>
+                <p className="text-sm font-bold text-slate-900">Device IndexedDB</p>
+                <p className="mt-0.5 text-[10px] text-slate-500">Manage shops & locations</p>
               </div>
-              <ChevronDown size={15} className="text-slate-400" />
+              <ChevronDown size={15} className="-rotate-90 text-slate-400" />
             </div>
-          </div>
+          </button>
 
           <nav className="app-scrollbar mt-5 flex-1 space-y-6 overflow-y-auto px-3 pb-5">
             {(['main', 'operations', 'management'] as const).map((group) => {
@@ -120,8 +159,8 @@ export default function App() {
             <div className="flex items-center gap-2 rounded-xl bg-slate-50 p-3">
               <div className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-100 text-xs font-extrabold text-blue-800">OW</div>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-bold text-slate-800">Owner Preview</p>
-                <p className="mt-0.5 text-[10px] text-slate-400">Role UI only</p>
+                <p className="truncate text-xs font-bold text-slate-800">Owner mode</p>
+                <p className="mt-0.5 text-[10px] text-slate-400">Local device access</p>
               </div>
               <ShieldCheck size={16} className="text-emerald-600" />
             </div>
@@ -130,7 +169,7 @@ export default function App() {
 
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-50 bg-slate-950/30 lg:hidden" onClick={() => setMobileMenuOpen(false)}>
-            <aside className="flex h-full w-[min(84vw,320px)] flex-col bg-white shadow-2xl" onClick={(event) => event.stopPropagation()}>
+            <aside role="dialog" aria-modal="true" aria-label="Navigation menu" className="flex h-full w-[min(84vw,320px)] flex-col bg-white shadow-2xl" onClick={(event) => event.stopPropagation()}>
               <div className="flex h-[72px] items-center justify-between border-b border-slate-100 px-5">
                 <div className="flex items-center gap-3"><div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 text-xs font-black text-white">TB</div><span className="text-sm font-extrabold">THE BOYS MOBILE</span></div>
                 <button onClick={() => setMobileMenuOpen(false)} aria-label="Close menu" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button>
@@ -160,13 +199,13 @@ export default function App() {
               </div>
             </div>
             <div className="flex items-center gap-2 sm:gap-3">
-              <div className="hidden md:block"><StatusPill online={online} /></div>
+              <div className="hidden md:block"><StatusPill online={online} preview={!isLiveModule} /></div>
               <button aria-label="Help" title="Help" className="hidden rounded-xl p-2 text-slate-500 hover:bg-slate-100 sm:inline-flex"><CircleHelp size={18} /></button>
               <button aria-label="Notifications" title="Notifications" className="relative rounded-xl p-2 text-slate-500 hover:bg-slate-100"><Bell size={18} /><span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-blue-600" /></button>
               <div className="hidden h-7 w-px bg-slate-200 sm:block" />
               <button onClick={() => setLoginPreview(true)} className="flex items-center gap-2 rounded-xl border border-slate-200 px-2 py-1.5 hover:bg-slate-50">
                 <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-[10px] font-black text-white">OW</span>
-                <span className="hidden text-left sm:block"><span className="block text-[11px] font-bold text-slate-800">Owner preview</span><span className="block text-[9px] text-slate-400">View login screen</span></span>
+                <span className="hidden text-left sm:block"><span className="block text-[11px] font-bold text-slate-800">Owner mode</span><span className="block text-[9px] text-slate-400">View login screen</span></span>
                 <ChevronDown size={14} className="hidden text-slate-400 sm:block" />
               </button>
             </div>
@@ -175,13 +214,18 @@ export default function App() {
           <main className="app-scrollbar flex-1 overflow-y-auto px-4 py-6 pb-24 sm:px-6 lg:px-8 lg:py-8 lg:pb-8">
             <div className="mx-auto max-w-[1480px]">
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                <StatusPill online={online} />
-                <div className="flex items-center gap-2 text-[11px] text-slate-400"><Command size={13} /> Foundation preview · No live data connected</div>
+                <StatusPill online={online} preview={!isLiveModule} />
+                <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                  <Command size={13} />
+                  {isLiveModule ? 'Local IndexedDB active · Offline-ready' : 'Module preview · Workflow not connected yet'}
+                </div>
               </div>
               {activePage === 'dashboard' ? (
-              <Dashboard />
+              <Dashboard onNavigate={selectPage} />
             ) : activePage === 'inventory' ? (
               <InventoryPage />
+            ) : activePage === 'stock' ? (
+              <StockRegistrationPage />
             ) : activePage === 'warehouse' ? (
               <WarehousePage />
             ) : activePage === 'settings' ? (
@@ -203,9 +247,9 @@ export default function App() {
               const Icon = item.icon
               const active = activePage === page
               return (
-                <button key={page} onClick={() => selectPage(page)} className={`flex flex-col items-center gap-1 rounded-xl py-1.5 ${active ? 'text-blue-700' : 'text-slate-400'}`}>
+                <button key={page} onClick={() => selectPage(page)} className={`flex min-w-0 flex-col items-center gap-1 rounded-xl py-1.5 ${active ? 'text-blue-700' : 'text-slate-400'}`}>
                   <Icon size={19} strokeWidth={active ? 2.5 : 1.8} />
-                  <span className={`text-[10px] ${active ? 'font-bold' : 'font-medium'}`}>{item.label}</span>
+                  <span className={`max-w-full truncate px-1 text-[10px] ${active ? 'font-bold' : 'font-medium'}`}>{item.label}</span>
                 </button>
               )
             })}

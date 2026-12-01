@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { AlertCircle, CheckCircle2, Plus, Warehouse, X } from 'lucide-react'
+import { ModalFrame } from '../../components/ModalFrame'
 import type { BranchType } from '../../data/local'
 import {
   createLocation,
@@ -11,21 +12,7 @@ import {
 const inputClass = 'mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100'
 const labelClass = 'block text-xs font-semibold text-slate-600'
 const primaryButton = 'inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-wait disabled:opacity-60'
-const secondaryButton = 'inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50'
-
-function ModalFrame({ title, subtitle, onClose, children }: { title: string; subtitle: string; onClose: () => void; children: ReactNode }) {
-  return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-3 backdrop-blur-sm" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <section role="dialog" aria-modal="true" aria-label={title} className="app-scrollbar max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-7">
-        <div className="mb-5 flex items-start justify-between gap-4">
-          <div><h2 className="text-lg font-bold text-slate-900">{title}</h2><p className="mt-1 text-xs leading-5 text-slate-500">{subtitle}</p></div>
-          <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"><X size={18} /></button>
-        </div>
-        {children}
-      </section>
-    </div>
-  )
-}
+const secondaryButton = 'inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-50'
 
 function LocationForm({ onClose, onSave }: { onClose: () => void; onSave: (input: CreateLocationInput) => Promise<void> }) {
   const [saving, setSaving] = useState(false)
@@ -53,7 +40,7 @@ function LocationForm({ onClose, onSave }: { onClose: () => void; onSave: (input
   }
 
   return (
-    <ModalFrame title="Add shop branch" subtitle="Create a shop branch and its first stock location. This does not add stock." onClose={onClose}>
+    <ModalFrame title="Add shop branch" subtitle="Create a shop branch and its first stock location. This does not add stock." onClose={onClose} locked={saving}>
       <form className="space-y-4" onSubmit={submit}>
         <input type="hidden" name="type" value="BRANCH" />
         <div className="grid gap-3 sm:grid-cols-2">
@@ -63,7 +50,7 @@ function LocationForm({ onClose, onSave }: { onClose: () => void; onSave: (input
           <label className={labelClass}>First warehouse name *<input className={inputClass} name="warehouseName" required maxLength={80} placeholder="e.g. Branch A Store" /></label>
         </div>
         {error && <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-100 bg-rose-50 p-3 text-xs text-rose-700"><AlertCircle size={16} className="mt-0.5 shrink-0" />{error}</div>}
-        <div className="flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" className={secondaryButton} onClick={onClose}>Cancel</button><button type="submit" className={primaryButton} disabled={saving}>{saving ? 'Saving…' : 'Create location'}</button></div>
+        <div className="flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" className={secondaryButton} onClick={onClose} disabled={saving}>Cancel</button><button type="submit" className={primaryButton} disabled={saving}>{saving ? 'Saving…' : 'Create location'}</button></div>
       </form>
     </ModalFrame>
   )
@@ -112,7 +99,7 @@ export function WarehousePage() {
       </div>
 
       <div className="rounded-2xl border border-blue-100 bg-blue-50/60 p-4">
-        <div className="flex items-start gap-3"><Warehouse size={19} className="mt-0.5 shrink-0 text-blue-700" /><div><p className="text-sm font-bold text-blue-950">Location setup only</p><p className="mt-1 text-xs leading-5 text-blue-800">Each shop branch has its own stock location. Creating it does not increase stock. Creating it does not increase stock. Stock movements will be recorded separately in the next inventory step.</p></div></div>
+        <div className="flex items-start gap-3"><Warehouse size={19} className="mt-0.5 shrink-0 text-blue-700" /><div><p className="text-sm font-bold text-blue-950">Location setup only</p><p className="mt-1 text-xs leading-5 text-blue-800">Each shop branch has its own stock location. Creating it does not increase stock. Stock movements will be recorded separately in the next inventory step.</p></div></div>
       </div>
 
       {(notice || error) && <div role="status" className={`flex items-start gap-2 rounded-xl border p-3 text-xs leading-5 ${error ? 'border-rose-100 bg-rose-50 text-rose-700' : 'border-emerald-100 bg-emerald-50 text-emerald-700'}`}><CheckCircle2 size={16} className="mt-0.5 shrink-0" /><div className="flex-1">{error || notice}</div><button type="button" aria-label="Dismiss message" onClick={() => { setNotice(''); setError('') }}><X size={14} /></button></div>}

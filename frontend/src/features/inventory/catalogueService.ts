@@ -1,19 +1,24 @@
-import { db } from '../../data/local'
+import {
+  buildAuditLogRecord,
+  buildSyncOutboxRecord,
+  createLocalId,
+  createOutboxIdempotencyKey,
+  db,
+  nextIsoTimestamp,
+} from '../../data/local'
 import type {
-  AuditLogRecord,
+  AuditAction,
   CostingMethod,
   ProductRecord,
   ProductVariantRecord,
   RecordStatus,
-  TrackingMode,
   SyncEntityType,
   SyncOperation,
-  SyncOutboxRecord,
+  TrackingMode,
 } from '../../data/local'
 
 /** Temporary local actor until Firebase Authentication is connected in a later phase. */
 export const LOCAL_SETUP_ACTOR_ID = 'LOCAL_OWNER_SETUP'
-const LOCAL_DEVICE_ID = 'LOCAL_DEVICE_UNREGISTERED'
 
 export interface VariantDraft {
   sku: string
@@ -45,11 +50,6 @@ export interface ProductUpdateDraft {
   description?: string
 }
 
-function makeId(prefix: string): string {
-  const uuid = globalThis.crypto?.randomUUID?.()
-  return uuid ? `${prefix}_${uuid}` : `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`
-}
-
 function cleanText(value: string | undefined): string | undefined {
   const result = value?.trim()
   return result ? result : undefined
@@ -59,66 +59,72 @@ function normalizeSku(value: string): string {
   return value.trim().toUpperCase()
 }
 
+function validateVariantDraft(input: VariantDraft): void {
+  if (!normalizeSku(input.sku)) throw new Error('Variant SKU is required.')
+  if (input.costingMethod !== 'FIFO' && input.costingMethod !== 'WEIGHTED_AVERAGE') {
+    throw new Error('Select a valid costing method.')
+  }
+  if (!Number.isInteger(input.retailPrice) || input.retailPrice < 0) {
+    throw new Error('Retail price must be a whole MMK amount equal to or greater than zero.')
+  }
+  if (input.wholesalePrice !== undefined && (!Number.isInteger(input.wholesalePrice) || input.wholesalePrice < 0)) {
+    throw new Error('Wholesale price must be a whole MMK amount equal to or greater than zero.')
+  }
+}
+
 function validateProduct(input: ProductDraft): void {
   if (!input.name.trim()) throw new Error('Product name is required.')
   if (!input.category.trim()) throw new Error('Category is required.')
   if (!normalizeSku(input.sku)) throw new Error('Product SKU is required.')
+  if (input.trackingMode !== 'IMEI' && input.trackingMode !== 'QUANTITY') {
+    throw new Error('Select a valid tracking mode.')
+  }
   if (input.variant) {
-    if (!normalizeSku(input.variant.sku)) throw new Error('Variant SKU is required.')
-    if (!Number.isFinite(input.variant.retailPrice) || input.variant.retailPrice < 0) {
-      throw new Error('Retail price must be zero or greater.')
-    }
-    if (input.variant.wholesalePrice !== undefined && (!Number.isFinite(input.variant.wholesalePrice) || input.variant.wholesalePrice < 0)) {
-      throw new Error('Wholesale price must be zero or greater.')
-    }
+    validateVariantDraft(input.variant)
   }
 }
 
-function makeAudit(
+function makeCatalogueAudit(
   entityType: string,
   entityId: string,
-  action: AuditLogRecord['action'],
+  action: AuditAction,
   actorId: string,
+  recordedAt: string,
   before?: Record<string, unknown>,
   after?: Record<string, unknown>,
   reason?: string,
-): AuditLogRecord {
-  const now = new Date().toISOString()
-  return {
-    id: makeId('audit'),
-    entityType,
-    entityId,
-    action,
-    actorId,
-    deviceId: LOCAL_DEVICE_ID,
-    occurredAt: now,
-    recordedAt: now,
-    ...(before ? { before } : {}),
-    ...(after ? { after } : {}),
-    ...(reason ? { reason } : {}),
-  }
+) {
+  return buildAuditLogRecord(
+    {
+      entityType,
+      entityId,
+      action,
+      actorId,
+      occurredAt: recordedAt,
+      ...(before ? { before } : {}),
+      ...(after ? { after } : {}),
+      ...(reason ? { reason } : {}),
+    },
+    recordedAt,
+  )
 }
 
-function makeOutbox(
+function makeCatalogueOutbox(
   entityType: SyncEntityType,
   entityId: string,
   operation: SyncOperation,
   payload: Record<string, unknown>,
-): SyncOutboxRecord {
-  const now = new Date().toISOString()
-  const id = makeId('sync')
-  return {
-    id,
-    idempotencyKey: `catalogue:${entityType}:${entityId}:${operation}:${id}`,
+  createdAt: string,
+  eventKey?: string,
+) {
+  return buildSyncOutboxRecord({
+    idempotencyKey: createOutboxIdempotencyKey('catalogue', entityType, entityId, operation, eventKey),
     entityType,
     entityId,
     operation,
     payload,
-    status: 'PENDING',
-    attempts: 0,
-    createdAt: now,
-    updatedAt: now,
-  }
+    createdAt,
+  })
 }
 
 export async function createProduct(input: ProductDraft, actorId = LOCAL_SETUP_ACTOR_ID): Promise<ProductRecord> {
@@ -126,13 +132,15 @@ export async function createProduct(input: ProductDraft, actorId = LOCAL_SETUP_A
   if (!input.variant) throw new Error('At least one variant is required for a new product.')
 
   const now = new Date().toISOString()
+  const brand = cleanText(input.brand)
+  const description = cleanText(input.description)
   const product: ProductRecord = {
-    id: makeId('product'),
+    id: createLocalId('product'),
     sku: normalizeSku(input.sku),
     name: input.name.trim(),
     category: input.category.trim(),
-    ...(cleanText(input.brand) ? { brand: cleanText(input.brand) } : {}),
-    ...(cleanText(input.description) ? { description: cleanText(input.description) } : {}),
+    ...(brand ? { brand } : {}),
+    ...(description ? { description } : {}),
     trackingMode: input.trackingMode,
     status: 'ACTIVE',
     createdAt: now,
@@ -142,14 +150,18 @@ export async function createProduct(input: ProductDraft, actorId = LOCAL_SETUP_A
   }
 
   const variantInput = input.variant
+  const barcode = cleanText(variantInput.barcode)
+  const model = cleanText(variantInput.model)
+  const color = cleanText(variantInput.color)
+  const storage = cleanText(variantInput.storage)
   const variant: ProductVariantRecord = {
-    id: makeId('variant'),
+    id: createLocalId('variant'),
     productId: product.id,
     sku: normalizeSku(variantInput.sku),
-    ...(cleanText(variantInput.barcode) ? { barcode: cleanText(variantInput.barcode) } : {}),
-    ...(cleanText(variantInput.model) ? { model: cleanText(variantInput.model) } : {}),
-    ...(cleanText(variantInput.color) ? { color: cleanText(variantInput.color) } : {}),
-    ...(cleanText(variantInput.storage) ? { storage: cleanText(variantInput.storage) } : {}),
+    ...(barcode ? { barcode } : {}),
+    ...(model ? { model } : {}),
+    ...(color ? { color } : {}),
+    ...(storage ? { storage } : {}),
     costingMethod: variantInput.costingMethod,
     retailPrice: variantInput.retailPrice,
     ...(variantInput.wholesalePrice !== undefined ? { wholesalePrice: variantInput.wholesalePrice } : {}),
@@ -161,10 +173,10 @@ export async function createProduct(input: ProductDraft, actorId = LOCAL_SETUP_A
     updatedBy: actorId,
   }
 
-  const productAudit = makeAudit('PRODUCT', product.id, 'CREATE', actorId, undefined, { ...product })
-  const variantAudit = makeAudit('PRODUCT_VARIANT', variant.id, 'CREATE', actorId, undefined, { ...variant })
-  const productOutbox = makeOutbox('PRODUCT', product.id, 'CREATE', { product })
-  const variantOutbox = makeOutbox('VARIANT', variant.id, 'CREATE', { variant })
+  const productAudit = makeCatalogueAudit('PRODUCT', product.id, 'CREATE', actorId, now, undefined, { ...product })
+  const variantAudit = makeCatalogueAudit('PRODUCT_VARIANT', variant.id, 'CREATE', actorId, now, undefined, { ...variant })
+  const productOutbox = makeCatalogueOutbox('PRODUCT', product.id, 'CREATE', { product }, now)
+  const variantOutbox = makeCatalogueOutbox('VARIANT', variant.id, 'CREATE', { variant }, now)
 
   await db.transaction('rw', db.products, db.variants, db.auditLogs, db.syncOutbox, async () => {
     const [existingProduct, existingVariant] = await Promise.all([
@@ -197,30 +209,29 @@ export async function updateProduct(input: ProductUpdateDraft, actorId = LOCAL_S
     const duplicate = await db.products.where('sku').equals(sku).first()
     if (duplicate && duplicate.id !== current.id) throw new Error(`Product SKU ${sku} already exists.`)
 
-    const now = new Date().toISOString()
+    const now = nextIsoTimestamp(current.updatedAt)
+    const brand = cleanText(input.brand)
+    const description = cleanText(input.description)
+    const { brand: _oldBrand, description: _oldDescription, ...base } = current
     const updated: ProductRecord = {
-      ...current,
+      ...base,
       sku,
       name: input.name.trim(),
       category: input.category.trim(),
-      brand: cleanText(input.brand),
-      description: cleanText(input.description),
+      ...(brand ? { brand } : {}),
+      ...(description ? { description } : {}),
       updatedAt: now,
       updatedBy: actorId,
     }
     await db.products.put(updated)
-    await db.auditLogs.add(makeAudit('PRODUCT', current.id, 'UPDATE', actorId, { ...current }, { ...updated }))
-    await db.syncOutbox.add(makeOutbox('PRODUCT', current.id, 'UPDATE', { product: updated }))
+    await db.auditLogs.add(makeCatalogueAudit('PRODUCT', current.id, 'UPDATE', actorId, now, { ...current }, { ...updated }))
+    await db.syncOutbox.add(makeCatalogueOutbox('PRODUCT', current.id, 'UPDATE', { product: updated }, now, now))
     return updated
   })
 }
 
 export async function createVariant(productId: string, input: VariantDraft, actorId = LOCAL_SETUP_ACTOR_ID): Promise<ProductVariantRecord> {
-  if (!normalizeSku(input.sku)) throw new Error('Variant SKU is required.')
-  if (!Number.isFinite(input.retailPrice) || input.retailPrice < 0) throw new Error('Retail price must be zero or greater.')
-  if (input.wholesalePrice !== undefined && (!Number.isFinite(input.wholesalePrice) || input.wholesalePrice < 0)) {
-    throw new Error('Wholesale price must be zero or greater.')
-  }
+  validateVariantDraft(input)
 
   return db.transaction('rw', db.products, db.variants, db.auditLogs, db.syncOutbox, async () => {
     const product = await db.products.get(productId)
@@ -230,14 +241,18 @@ export async function createVariant(productId: string, input: VariantDraft, acto
     if (await db.variants.where('sku').equals(sku).first()) throw new Error(`Variant SKU ${sku} already exists.`)
 
     const now = new Date().toISOString()
+    const barcode = cleanText(input.barcode)
+    const model = cleanText(input.model)
+    const color = cleanText(input.color)
+    const storage = cleanText(input.storage)
     const variant: ProductVariantRecord = {
-      id: makeId('variant'),
+      id: createLocalId('variant'),
       productId,
       sku,
-      ...(cleanText(input.barcode) ? { barcode: cleanText(input.barcode) } : {}),
-      ...(cleanText(input.model) ? { model: cleanText(input.model) } : {}),
-      ...(cleanText(input.color) ? { color: cleanText(input.color) } : {}),
-      ...(cleanText(input.storage) ? { storage: cleanText(input.storage) } : {}),
+      ...(barcode ? { barcode } : {}),
+      ...(model ? { model } : {}),
+      ...(color ? { color } : {}),
+      ...(storage ? { storage } : {}),
       costingMethod: input.costingMethod,
       retailPrice: input.retailPrice,
       ...(input.wholesalePrice !== undefined ? { wholesalePrice: input.wholesalePrice } : {}),
@@ -250,8 +265,8 @@ export async function createVariant(productId: string, input: VariantDraft, acto
     }
 
     await db.variants.add(variant)
-    await db.auditLogs.add(makeAudit('PRODUCT_VARIANT', variant.id, 'CREATE', actorId, undefined, { ...variant }))
-    await db.syncOutbox.add(makeOutbox('VARIANT', variant.id, 'CREATE', { variant }))
+    await db.auditLogs.add(makeCatalogueAudit('PRODUCT_VARIANT', variant.id, 'CREATE', actorId, now, undefined, { ...variant }))
+    await db.syncOutbox.add(makeCatalogueOutbox('VARIANT', variant.id, 'CREATE', { variant }, now))
     return variant
   })
 }
@@ -261,11 +276,7 @@ export async function updateVariant(
   input: VariantDraft,
   actorId = LOCAL_SETUP_ACTOR_ID,
 ): Promise<ProductVariantRecord> {
-  if (!normalizeSku(input.sku)) throw new Error('Variant SKU is required.')
-  if (!Number.isFinite(input.retailPrice) || input.retailPrice < 0) throw new Error('Retail price must be zero or greater.')
-  if (input.wholesalePrice !== undefined && (!Number.isFinite(input.wholesalePrice) || input.wholesalePrice < 0)) {
-    throw new Error('Wholesale price must be zero or greater.')
-  }
+  validateVariantDraft(input)
 
   return db.transaction('rw', db.variants, db.auditLogs, db.syncOutbox, async () => {
     const current = await db.variants.get(variantId)
@@ -276,23 +287,35 @@ export async function updateVariant(
     const duplicate = await db.variants.where('sku').equals(sku).first()
     if (duplicate && duplicate.id !== current.id) throw new Error(`Variant SKU ${sku} already exists.`)
 
-    const now = new Date().toISOString()
+    const now = nextIsoTimestamp(current.updatedAt)
+    const barcode = cleanText(input.barcode)
+    const model = cleanText(input.model)
+    const color = cleanText(input.color)
+    const storage = cleanText(input.storage)
+    const {
+      barcode: _oldBarcode,
+      model: _oldModel,
+      color: _oldColor,
+      storage: _oldStorage,
+      wholesalePrice: _oldWholesalePrice,
+      ...base
+    } = current
     const updated: ProductVariantRecord = {
-      ...current,
+      ...base,
       sku,
-      barcode: cleanText(input.barcode),
-      model: cleanText(input.model),
-      color: cleanText(input.color),
-      storage: cleanText(input.storage),
+      ...(barcode ? { barcode } : {}),
+      ...(model ? { model } : {}),
+      ...(color ? { color } : {}),
+      ...(storage ? { storage } : {}),
       costingMethod: input.costingMethod,
       retailPrice: input.retailPrice,
-      wholesalePrice: input.wholesalePrice,
+      ...(input.wholesalePrice !== undefined ? { wholesalePrice: input.wholesalePrice } : {}),
       updatedAt: now,
       updatedBy: actorId,
     }
     await db.variants.put(updated)
-    await db.auditLogs.add(makeAudit('PRODUCT_VARIANT', current.id, 'UPDATE', actorId, { ...current }, { ...updated }))
-    await db.syncOutbox.add(makeOutbox('VARIANT', current.id, 'UPDATE', { variant: updated }))
+    await db.auditLogs.add(makeCatalogueAudit('PRODUCT_VARIANT', current.id, 'UPDATE', actorId, now, { ...current }, { ...updated }))
+    await db.syncOutbox.add(makeCatalogueOutbox('VARIANT', current.id, 'UPDATE', { variant: updated }, now, now))
     return updated
   })
 }
@@ -304,19 +327,28 @@ export async function archiveProduct(productId: string, actorId = LOCAL_SETUP_AC
     if (!product) throw new Error('Product was not found.')
     if (product.status === 'ARCHIVED') return
 
-    const now = new Date().toISOString()
+    const variants = await db.variants.where('productId').equals(productId).toArray()
+    const maxUpdatedAt = variants.reduce(
+      (latest, variant) => (variant.updatedAt > latest ? variant.updatedAt : latest),
+      product.updatedAt,
+    )
+    const now = nextIsoTimestamp(maxUpdatedAt)
+
     const archivedProduct: ProductRecord = { ...product, status: 'ARCHIVED' as RecordStatus, updatedAt: now, updatedBy: actorId }
     await db.products.put(archivedProduct)
-    await db.auditLogs.add(makeAudit('PRODUCT', product.id, 'ARCHIVE', actorId, { ...product }, { ...archivedProduct }, 'Archived from local product catalogue'))
-    await db.syncOutbox.add(makeOutbox('PRODUCT', product.id, 'ARCHIVE', { product: archivedProduct }))
+    await db.auditLogs.add(
+      makeCatalogueAudit('PRODUCT', product.id, 'ARCHIVE', actorId, now, { ...product }, { ...archivedProduct }, 'Archived from local product catalogue'),
+    )
+    await db.syncOutbox.add(makeCatalogueOutbox('PRODUCT', product.id, 'ARCHIVE', { product: archivedProduct }, now, now))
 
-    const variants = await db.variants.where('productId').equals(productId).toArray()
     for (const variant of variants) {
       if (variant.status === 'ARCHIVED') continue
       const archivedVariant: ProductVariantRecord = { ...variant, status: 'ARCHIVED', updatedAt: now, updatedBy: actorId }
       await db.variants.put(archivedVariant)
-      await db.auditLogs.add(makeAudit('PRODUCT_VARIANT', variant.id, 'ARCHIVE', actorId, { ...variant }, { ...archivedVariant }, 'Parent product archived'))
-      await db.syncOutbox.add(makeOutbox('VARIANT', variant.id, 'ARCHIVE', { variant: archivedVariant }))
+      await db.auditLogs.add(
+        makeCatalogueAudit('PRODUCT_VARIANT', variant.id, 'ARCHIVE', actorId, now, { ...variant }, { ...archivedVariant }, 'Parent product archived'),
+      )
+      await db.syncOutbox.add(makeCatalogueOutbox('VARIANT', variant.id, 'ARCHIVE', { variant: archivedVariant }, now, now))
     }
   })
 }
@@ -328,7 +360,13 @@ export async function restoreProduct(productId: string, actorId = LOCAL_SETUP_AC
     if (!product) throw new Error('Product was not found.')
     if (product.status === 'ACTIVE') return
 
-    const now = new Date().toISOString()
+    const variants = await db.variants.where('productId').equals(productId).toArray()
+    const maxUpdatedAt = variants.reduce(
+      (latest, variant) => (variant.updatedAt > latest ? variant.updatedAt : latest),
+      product.updatedAt,
+    )
+    const now = nextIsoTimestamp(maxUpdatedAt)
+
     const restoredProduct: ProductRecord = {
       ...product,
       status: 'ACTIVE',
@@ -338,19 +376,19 @@ export async function restoreProduct(productId: string, actorId = LOCAL_SETUP_AC
 
     await db.products.put(restoredProduct)
     await db.auditLogs.add(
-      makeAudit(
+      makeCatalogueAudit(
         'PRODUCT',
         product.id,
         'RESTORE',
         actorId,
+        now,
         { ...product },
         { ...restoredProduct },
         'Restored to the local product catalogue',
       ),
     )
-    await db.syncOutbox.add(makeOutbox('PRODUCT', product.id, 'UPDATE', { product: restoredProduct }))
+    await db.syncOutbox.add(makeCatalogueOutbox('PRODUCT', product.id, 'UPDATE', { product: restoredProduct }, now, `RESTORE:${now}`))
 
-    const variants = await db.variants.where('productId').equals(productId).toArray()
     for (const variant of variants) {
       if (variant.status !== 'ARCHIVED') continue
 
@@ -363,17 +401,18 @@ export async function restoreProduct(productId: string, actorId = LOCAL_SETUP_AC
 
       await db.variants.put(restoredVariant)
       await db.auditLogs.add(
-        makeAudit(
+        makeCatalogueAudit(
           'PRODUCT_VARIANT',
           variant.id,
           'RESTORE',
           actorId,
+          now,
           { ...variant },
           { ...restoredVariant },
           'Parent product restored',
         ),
       )
-      await db.syncOutbox.add(makeOutbox('VARIANT', variant.id, 'UPDATE', { variant: restoredVariant }))
+      await db.syncOutbox.add(makeCatalogueOutbox('VARIANT', variant.id, 'UPDATE', { variant: restoredVariant }, now, `RESTORE:${now}`))
     }
   })
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import {
   AlertTriangle, Archive, CheckCircle2, DatabaseBackup, Download,
   RefreshCw, RotateCcw, Settings2, Upload, Warehouse,
@@ -62,6 +62,7 @@ export function SettingsPage() {
   const [acknowledged, setAcknowledged] = useState(false)
   const [confirmationText, setConfirmationText] = useState('')
   const [restoreComplete, setRestoreComplete] = useState(false)
+  const backupFileInputRef = useRef<HTMLInputElement>(null)
 
   async function reload() {
     setLoading(true)
@@ -108,6 +109,7 @@ export function SettingsPage() {
 
   async function handleBackupFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
+    event.target.value = ''
     setBackupCandidate(null)
     setBackupFileName('')
     setFileError('')
@@ -138,6 +140,12 @@ export function SettingsPage() {
     try {
       await restoreLocalBackup(backupCandidate)
       setRestoreComplete(true)
+      setBackupCandidate(null)
+      setBackupFileName('')
+      setFileError('')
+      setAcknowledged(false)
+      setConfirmationText('')
+      if (backupFileInputRef.current) backupFileInputRef.current.value = ''
       setNotice('Restore completed successfully. Reload the app to use the restored local data.')
       await reload()
     } catch (cause) {
@@ -277,7 +285,7 @@ export function SettingsPage() {
         <div className="mt-4 space-y-3">
           <label className="block text-xs font-semibold text-slate-600">
             Select backup JSON file
-            <input type="file" accept=".json,application/json" onChange={(event) => void handleBackupFile(event)} className="mt-2 block w-full rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-slate-700" />
+            <input ref={backupFileInputRef} type="file" accept=".json,application/json" onChange={(event) => void handleBackupFile(event)} className="mt-2 block w-full rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-slate-700" />
           </label>
           {fileError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-xs text-rose-700">{fileError}</p>}
           {backupCandidate && (

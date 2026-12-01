@@ -89,6 +89,8 @@ export interface ImeiUnitRecord {
   warehouseId?: string
   branchId?: string
   acquisitionCost: number
+  /** False means the cost is unknown; the numeric field is not treated as a real zero cost. */
+  acquisitionCostKnown?: boolean
   currency: 'MMK'
   createdAt: IsoDateTime
   updatedAt: IsoDateTime
@@ -111,6 +113,10 @@ export interface StockLedgerRecord {
   branchId: string
   trackingMode: TrackingMode
   quantityDelta: number
+  /** Optional unit acquisition cost for opening-stock movements. */
+  unitCost?: number
+  /** Explicitly distinguishes unknown cost from an actual zero cost. */
+  costKnown?: boolean
   imei?: string
   sourceType: StockSourceType
   referenceId: string

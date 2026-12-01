@@ -1,12 +1,12 @@
 import type { LucideIcon } from 'lucide-react'
 import {
-  BarChart3, Building2, ClipboardList, LayoutDashboard, Package,
+  BarChart3, Boxes, Building2, ClipboardList, LayoutDashboard, Package,
   Settings, ShoppingCart, Truck,
   Users, Wallet, Warehouse,
 } from 'lucide-react'
 
 export type PageKey =
-  | 'dashboard' | 'inventory' | 'pos' | 'purchases' | 'warehouse'
+  | 'dashboard' | 'inventory' | 'stock' | 'pos' | 'purchases' | 'warehouse'
   | 'transfers' | 'customers' | 'accounts' | 'reports' | 'team' | 'settings'
 
 export interface NavigationItem {
@@ -19,7 +19,8 @@ export interface NavigationItem {
 
 export const navigation: NavigationItem[] = [
   { key: 'dashboard', label: 'Dashboard', labelMy: 'ပင်မစာမျက်နှာ', icon: LayoutDashboard, group: 'main' },
-  { key: 'inventory', label: 'Inventory', labelMy: 'ပစ္စည်းစာရင်း', icon: Package, group: 'operations' },
+  { key: 'inventory', label: 'Inventory', labelMy: 'ပစ္စည်းအမျိုးအစား', icon: Package, group: 'operations' },
+  { key: 'stock', label: 'Stock Register', labelMy: 'ဆိုင်အလိုက် လက်ကျန်စာရင်း', icon: Boxes, group: 'operations' },
   { key: 'pos', label: 'POS & Sales', labelMy: 'အရောင်း', icon: ShoppingCart, group: 'operations' },
   { key: 'purchases', label: 'Purchases', labelMy: 'ဝယ်ယူမှု', icon: ClipboardList, group: 'operations' },
   { key: 'warehouse', label: 'Warehouse', labelMy: 'ဂိုဒေါင်', icon: Warehouse, group: 'operations' },
@@ -37,4 +38,23 @@ export const groupLabels = {
   management: 'MANAGEMENT',
 } as const
 
-export const mobileNavigation: PageKey[] = ['dashboard', 'inventory', 'pos', 'reports']
+export const livePages: ReadonlySet<PageKey> = new Set<PageKey>([
+  'dashboard',
+  'inventory',
+  'stock',
+  'warehouse',
+  'settings',
+])
+
+const validPageKeys = new Set<PageKey>(navigation.map((item) => item.key))
+
+export function parsePageFromHash(hash: string): PageKey {
+  const cleaned = hash.replace(/^#\/?/, '').split('?')[0].trim()
+  return validPageKeys.has(cleaned as PageKey) ? (cleaned as PageKey) : 'dashboard'
+}
+
+export function formatPageHash(page: PageKey): string {
+  return `#/${page}`
+}
+
+export const mobileNavigation: PageKey[] = ['dashboard', 'inventory', 'stock', 'warehouse']

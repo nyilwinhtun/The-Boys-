@@ -1,12 +1,17 @@
-import { db } from '../../data/local'
+import {
+  buildAuditLogRecord,
+  buildSyncOutboxRecord,
+  createLocalId,
+  createOutboxIdempotencyKey,
+  db,
+  nextIsoTimestamp,
+} from '../../data/local'
 import type {
   AuditAction,
-  AuditLogRecord,
   BranchRecord,
   BranchType,
   SyncEntityType,
   SyncOperation,
-  SyncOutboxRecord,
   WarehouseRecord,
 } from '../../data/local'
 
@@ -25,51 +30,50 @@ export interface LocationWithWarehouses {
   warehouses: WarehouseRecord[]
 }
 
-function createId(prefix: string): string {
-  const uuid = globalThis.crypto?.randomUUID?.()
-  return uuid ? `${prefix}_${uuid}` : `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`
-}
-
 function normalizeCode(value: string): string {
   return value.trim().toUpperCase().replace(/\s+/g, '-')
 }
 
-function makeAudit(entityType: string, entityId: string, after: Record<string, unknown>): AuditLogRecord {
-  const now = new Date().toISOString()
-  return {
-    id: createId('audit'),
-    entityType,
-    entityId,
-    action: 'CREATE',
-    actorId: LOCAL_LOCATION_ACTOR_ID,
-    deviceId: 'LOCAL_DEVICE_UNREGISTERED',
-    occurredAt: now,
-    recordedAt: now,
-    after,
-    reason: 'Created during local warehouse and branch setup',
-  }
+function makeLocationAudit(
+  entityType: string,
+  entityId: string,
+  action: AuditAction,
+  recordedAt: string,
+  after: Record<string, unknown>,
+  reason: string,
+  before?: Record<string, unknown>,
+) {
+  return buildAuditLogRecord(
+    {
+      entityType,
+      entityId,
+      action,
+      actorId: LOCAL_LOCATION_ACTOR_ID,
+      occurredAt: recordedAt,
+      ...(before ? { before } : {}),
+      after,
+      reason,
+    },
+    recordedAt,
+  )
 }
 
-function makeOutbox(
+function makeLocationOutbox(
   entityType: SyncEntityType,
   entityId: string,
   operation: SyncOperation,
   payload: Record<string, unknown>,
-): SyncOutboxRecord {
-  const now = new Date().toISOString()
-  const id = createId('sync')
-  return {
-    id,
-    idempotencyKey: `location:${entityType}:${entityId}:${operation}:${id}`,
+  createdAt: string,
+  eventKey?: string,
+) {
+  return buildSyncOutboxRecord({
+    idempotencyKey: createOutboxIdempotencyKey('location', entityType, entityId, operation, eventKey),
     entityType,
     entityId,
     operation,
     payload,
-    status: 'PENDING',
-    attempts: 0,
-    createdAt: now,
-    updatedAt: now,
-  }
+    createdAt,
+  })
 }
 
 export async function listLocations(): Promise<LocationWithWarehouses[]> {
@@ -104,7 +108,7 @@ export async function createLocation(input: CreateLocationInput): Promise<Locati
 
   const now = new Date().toISOString()
   const branch: BranchRecord = {
-    id: createId('location'),
+    id: createLocalId('location'),
     code,
     name,
     type: input.type,
@@ -113,7 +117,7 @@ export async function createLocation(input: CreateLocationInput): Promise<Locati
     updatedAt: now,
   }
   const warehouse: WarehouseRecord = {
-    id: createId('warehouse'),
+    id: createLocalId('warehouse'),
     branchId: branch.id,
     code: warehouseCode,
     name: warehouseName,
@@ -122,10 +126,10 @@ export async function createLocation(input: CreateLocationInput): Promise<Locati
     updatedAt: now,
   }
 
-  const branchAudit = makeAudit('BRANCH', branch.id, { ...branch })
-  const warehouseAudit = makeAudit('WAREHOUSE', warehouse.id, { ...warehouse })
-  const branchOutbox = makeOutbox('BRANCH', branch.id, 'CREATE', { branch })
-  const warehouseOutbox = makeOutbox('WAREHOUSE', warehouse.id, 'CREATE', { warehouse })
+  const branchAudit = makeLocationAudit('BRANCH', branch.id, 'CREATE', now, { ...branch }, 'Created during local warehouse and branch setup')
+  const warehouseAudit = makeLocationAudit('WAREHOUSE', warehouse.id, 'CREATE', now, { ...warehouse }, 'Created during local warehouse and branch setup')
+  const branchOutbox = makeLocationOutbox('BRANCH', branch.id, 'CREATE', { branch }, now)
+  const warehouseOutbox = makeLocationOutbox('WAREHOUSE', warehouse.id, 'CREATE', { warehouse }, now)
 
   await db.transaction('rw', db.branches, db.warehouses, db.auditLogs, db.syncOutbox, async () => {
     const [existingBranch, existingWarehouse] = await Promise.all([
@@ -149,7 +153,6 @@ export async function createLocation(input: CreateLocationInput): Promise<Locati
   return { branch, warehouses: [warehouse] }
 }
 
-
 export interface UpdateLocationInput {
   id: string
   code: string
@@ -160,30 +163,6 @@ export interface UpdateWarehouseInput {
   id: string
   code: string
   name: string
-}
-
-function makeMutationAudit(
-  entityType: string,
-  entityId: string,
-  action: AuditAction,
-  before: Record<string, unknown>,
-  after: Record<string, unknown>,
-  reason: string,
-): AuditLogRecord {
-  const now = new Date().toISOString()
-  return {
-    id: createId('audit'),
-    entityType,
-    entityId,
-    action,
-    actorId: LOCAL_LOCATION_ACTOR_ID,
-    deviceId: 'LOCAL_DEVICE_UNREGISTERED',
-    occurredAt: now,
-    recordedAt: now,
-    before,
-    after,
-    reason,
-  }
 }
 
 /** Edits a location without replacing its ID or removing historical stock references. */
@@ -198,21 +177,24 @@ export async function updateLocation(input: UpdateLocationInput): Promise<void> 
     const duplicate = await db.branches.where('code').equals(code).first()
     if (duplicate && duplicate.id !== input.id) throw new Error(`Branch code ${code} is already in use.`)
 
+    if (before.code === code && before.name === name && before.type === 'BRANCH') return
+
+    const now = nextIsoTimestamp(before.updatedAt)
     const after: BranchRecord = {
       ...before,
       code,
       name,
       type: 'BRANCH',
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     }
-    if (before.code === after.code && before.name === after.name && before.type === 'BRANCH') return
 
     await db.branches.put(after)
-    await db.auditLogs.add(makeMutationAudit(
-      'BRANCH', before.id, 'UPDATE', { ...before }, { ...after },
+    await db.auditLogs.add(makeLocationAudit(
+      'BRANCH', before.id, 'UPDATE', now, { ...after },
       'Updated branch details; legacy main-warehouse type is normalized to shop branch',
+      { ...before },
     ))
-    await db.syncOutbox.add(makeOutbox('BRANCH', after.id, 'UPDATE', { branch: after }))
+    await db.syncOutbox.add(makeLocationOutbox('BRANCH', after.id, 'UPDATE', { branch: after }, now, now))
   })
 }
 
@@ -228,20 +210,23 @@ export async function updateWarehouse(input: UpdateWarehouseInput): Promise<void
     const duplicate = await db.warehouses.where('code').equals(code).first()
     if (duplicate && duplicate.id !== input.id) throw new Error(`Warehouse code ${code} is already in use.`)
 
+    if (before.code === code && before.name === name) return
+
+    const now = nextIsoTimestamp(before.updatedAt)
     const after: WarehouseRecord = {
       ...before,
       code,
       name,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     }
-    if (before.code === after.code && before.name === after.name) return
 
     await db.warehouses.put(after)
-    await db.auditLogs.add(makeMutationAudit(
-      'WAREHOUSE', before.id, 'UPDATE', { ...before }, { ...after },
+    await db.auditLogs.add(makeLocationAudit(
+      'WAREHOUSE', before.id, 'UPDATE', now, { ...after },
       'Updated warehouse details',
+      { ...before },
     ))
-    await db.syncOutbox.add(makeOutbox('WAREHOUSE', after.id, 'UPDATE', { warehouse: after }))
+    await db.syncOutbox.add(makeLocationOutbox('WAREHOUSE', after.id, 'UPDATE', { warehouse: after }, now, now))
   })
 }
 
@@ -267,21 +252,27 @@ export async function setLocationArchived(branchId: string, archived: boolean): 
         }
       }
 
-      const now = new Date().toISOString()
+      const maxUpdatedAt = warehouses.reduce(
+        (latest, warehouse) => (warehouse.updatedAt > latest ? warehouse.updatedAt : latest),
+        beforeBranch.updatedAt,
+      )
+      const now = nextIsoTimestamp(maxUpdatedAt)
+      const eventKey = archived ? now : `RESTORE:${now}`
+
       const afterBranch: BranchRecord = {
         ...beforeBranch,
         status: targetStatus,
-        type: 'BRANCH',
         updatedAt: now,
       }
       await db.branches.put(afterBranch)
-      await db.auditLogs.add(makeMutationAudit(
-        'BRANCH', branchId, archived ? 'ARCHIVE' : 'RESTORE',
-        { ...beforeBranch }, { ...afterBranch },
+      await db.auditLogs.add(makeLocationAudit(
+        'BRANCH', branchId, archived ? 'ARCHIVE' : 'RESTORE', now,
+        { ...afterBranch },
         archived ? 'Soft archived branch setup record' : 'Restored branch setup record',
+        { ...beforeBranch },
       ))
-      await db.syncOutbox.add(makeOutbox(
-        'BRANCH', branchId, archived ? 'ARCHIVE' : 'UPDATE', { branch: afterBranch },
+      await db.syncOutbox.add(makeLocationOutbox(
+        'BRANCH', branchId, archived ? 'ARCHIVE' : 'UPDATE', { branch: afterBranch }, now, eventKey,
       ))
 
       for (const beforeWarehouse of warehouses) {
@@ -292,14 +283,15 @@ export async function setLocationArchived(branchId: string, archived: boolean): 
           updatedAt: now,
         }
         await db.warehouses.put(afterWarehouse)
-        await db.auditLogs.add(makeMutationAudit(
-          'WAREHOUSE', beforeWarehouse.id, archived ? 'ARCHIVE' : 'RESTORE',
-          { ...beforeWarehouse }, { ...afterWarehouse },
+        await db.auditLogs.add(makeLocationAudit(
+          'WAREHOUSE', beforeWarehouse.id, archived ? 'ARCHIVE' : 'RESTORE', now,
+          { ...afterWarehouse },
           archived ? 'Branch archived; warehouse soft archived' : 'Branch restored; warehouse restored',
+          { ...beforeWarehouse },
         ))
-        await db.syncOutbox.add(makeOutbox(
+        await db.syncOutbox.add(makeLocationOutbox(
           'WAREHOUSE', beforeWarehouse.id, archived ? 'ARCHIVE' : 'UPDATE',
-          { warehouse: afterWarehouse },
+          { warehouse: afterWarehouse }, now, eventKey,
         ))
       }
     },

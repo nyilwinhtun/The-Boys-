@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
   Archive, CheckCircle2, ChevronDown, ChevronRight, CircleAlert,
   ClipboardList, Edit3, Package, Plus, Search, Smartphone, Tag, X,
 } from 'lucide-react'
+import { ModalFrame } from '../../components/ModalFrame'
 import { db } from '../../data/local'
 import type { CostingMethod, ProductRecord, ProductVariantRecord, TrackingMode } from '../../data/local'
 import {
@@ -27,18 +28,13 @@ function formatMMK(value: number): string {
   return `${value.toLocaleString('en-US')} MMK`
 }
 
-function ModalFrame({ title, subtitle, onClose, children }: { title: string; subtitle: string; onClose: () => void; children: ReactNode }) {
-  return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-3 backdrop-blur-sm" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <section role="dialog" aria-modal="true" aria-label={title} className="app-scrollbar max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-7">
-        <div className="mb-5 flex items-start justify-between gap-4">
-          <div><h2 className="text-lg font-bold text-slate-900">{title}</h2><p className="mt-1 text-xs leading-5 text-slate-500">{subtitle}</p></div>
-          <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X size={18} /></button>
-        </div>
-        {children}
-      </section>
-    </div>
-  )
+function parseWholeNumberField(raw: string, label: string): number {
+  if (!raw) throw new Error(`${label} is required.`)
+  const parsed = Number(raw)
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new Error(`${label} must be a whole MMK amount equal to or greater than zero.`)
+  }
+  return parsed
 }
 
 function ProductForm({ product, onClose, onSave }: { product?: ProductRecord; onClose: () => void; onSave: (input: ProductDraft | ProductUpdateDraft) => Promise<void> }) {
@@ -62,8 +58,8 @@ function ProductForm({ product, onClose, onSave }: { product?: ProductRecord; on
           variant: {
             sku: text('variantSku'), barcode: text('barcode'), model: text('model'), color: text('color'), storage: text('storage'),
             costingMethod: text('costingMethod') as CostingMethod,
-            retailPrice: Number(text('retailPrice')),
-            ...(wholesale ? { wholesalePrice: Number(wholesale) } : {}),
+            retailPrice: parseWholeNumberField(text('retailPrice'), 'Retail price'),
+            ...(wholesale ? { wholesalePrice: parseWholeNumberField(wholesale, 'Wholesale price') } : {}),
           },
         })
       }
@@ -75,7 +71,13 @@ function ProductForm({ product, onClose, onSave }: { product?: ProductRecord; on
   }
 
   return (
-    <ModalFrame title={product ? 'Edit product details' : 'Add new product'} subtitle={product ? 'Update product information. Existing stock and sales history are not changed.' : 'Create the product and its first variant. This is saved to this device only.'} onClose={onClose}>
+    <ModalFrame
+      title={product ? 'Edit product details' : 'Add new product'}
+      subtitle={product ? 'Update product information. Existing stock and sales history are not changed.' : 'Create the product and its first variant. This is saved to this device only.'}
+      onClose={onClose}
+      locked={saving}
+      maxWidthClass="max-w-2xl"
+    >
       <form className="space-y-4" onSubmit={submit}>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className={labelClass}>Product name *<input className={inputClass} name="name" required defaultValue={product?.name} placeholder="e.g. iPhone 16 Pro" /></label>
@@ -104,7 +106,7 @@ function ProductForm({ product, onClose, onSave }: { product?: ProductRecord; on
         )}
 
         {error && <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-100 bg-rose-50 p-3 text-xs text-rose-700"><CircleAlert size={16} className="mt-0.5 shrink-0" />{error}</div>}
-        <div className="flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" className={secondaryButton} onClick={onClose}>Cancel</button><button type="submit" className={primaryButton} disabled={saving}>{saving ? 'Saving…' : product ? 'Save changes' : 'Create product'}</button></div>
+        <div className="flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" className={secondaryButton} onClick={onClose} disabled={saving}>Cancel</button><button type="submit" className={primaryButton} disabled={saving}>{saving ? 'Saving…' : product ? 'Save changes' : 'Create product'}</button></div>
       </form>
     </ModalFrame>
   )
@@ -125,8 +127,8 @@ function VariantForm({ product, variant, onClose, onSave }: { product: ProductRe
       await onSave({
         sku: text('sku'), barcode: text('barcode'), model: text('model'), color: text('color'), storage: text('storage'),
         costingMethod: text('costingMethod') as CostingMethod,
-        retailPrice: Number(text('retailPrice')),
-        ...(wholesale ? { wholesalePrice: Number(wholesale) } : {}),
+        retailPrice: parseWholeNumberField(text('retailPrice'), 'Retail price'),
+        ...(wholesale ? { wholesalePrice: parseWholeNumberField(wholesale, 'Wholesale price') } : {}),
       })
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to save this variant.')
@@ -136,7 +138,13 @@ function VariantForm({ product, variant, onClose, onSave }: { product: ProductRe
   }
 
   return (
-    <ModalFrame title={variant ? 'Edit variant' : 'Add product variant'} subtitle={`${product.name} · ${product.sku}`} onClose={onClose}>
+    <ModalFrame
+      title={variant ? 'Edit variant' : 'Add product variant'}
+      subtitle={`${product.name} · ${product.sku}`}
+      onClose={onClose}
+      locked={saving}
+      maxWidthClass="max-w-2xl"
+    >
       <form className="space-y-4" onSubmit={submit}>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className={labelClass}>Variant SKU *<input className={inputClass} name="sku" required defaultValue={variant?.sku} placeholder="Unique variant SKU" /></label>
@@ -149,7 +157,7 @@ function VariantForm({ product, variant, onClose, onSave }: { product: ProductRe
           <label className={labelClass}>Wholesale price (MMK)<input className={inputClass} name="wholesalePrice" type="number" min="0" step="1" defaultValue={variant?.wholesalePrice ?? ''} placeholder="Optional" /></label>
         </div>
         {error && <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-100 bg-rose-50 p-3 text-xs text-rose-700"><CircleAlert size={16} className="mt-0.5 shrink-0" />{error}</div>}
-        <div className="flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" className={secondaryButton} onClick={onClose}>Cancel</button><button type="submit" className={primaryButton} disabled={saving}>{saving ? 'Saving…' : variant ? 'Save variant' : 'Add variant'}</button></div>
+        <div className="flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" className={secondaryButton} onClick={onClose} disabled={saving}>Cancel</button><button type="submit" className={primaryButton} disabled={saving}>{saving ? 'Saving…' : variant ? 'Save variant' : 'Add variant'}</button></div>
       </form>
     </ModalFrame>
   )
