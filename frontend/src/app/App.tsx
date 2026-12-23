@@ -29,6 +29,7 @@ import { ReportsPage } from '../features/reports/ReportsPage'
 import { TeamPage } from '../features/team/TeamPage'
 import { SettingsPage } from '../features/settings/SettingsPage'
 import { LoginPreview } from '../features/auth/LoginPreview'
+import { hasPermission } from '../services/permissions'
 
 export default function App() {
   const {
@@ -270,9 +271,27 @@ export default function App() {
                 : activePage === 'tradein' ? <TradeInPage />
                 : activePage === 'returns' ? <ReturnsWarrantyPage />
                 : activePage === 'customers' ? <CustomersPage />
-                : activePage === 'accounts' ? <AccountsPage />
-                : activePage === 'reports' ? <ReportsPage />
-                : activePage === 'team' ? <TeamPage />
+                : activePage === 'accounts' ? (
+                    hasPermission(actor, 'ACCOUNTING_VIEW') ? <AccountsPage /> : (
+                      <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-sm font-semibold text-amber-800">
+                        {t('Access restricted: Accounts module requires Accountant, Branch Manager, or Owner permissions.', 'ခွင့်ပြုချက်မရှိပါ: ငွေစာရင်းကဏ္ဍကို စာရင်းကိုင်၊ ဆိုင်ခွဲမန်နေဂျာ သို့မဟုတ် ပိုင်ရှင်သာ ကြည့်ရှုနိုင်ပါသည်။')}
+                      </div>
+                    )
+                  )
+                : activePage === 'reports' ? (
+                    hasPermission(actor, 'REPORTS_VIEW') ? <ReportsPage /> : (
+                      <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-sm font-semibold text-amber-800">
+                        {t('Access restricted: Financial reports require Manager, Accountant, or Owner permissions.', 'ခွင့်ပြုချက်မရှိပါ: ငွေကြေးအစီရင်ခံစာကို မန်နေဂျာ၊ စာရင်းကိုင် သို့မဟုတ် ပိုင်ရှင်သာ ကြည့်ရှုနိုင်ပါသည်။')}
+                      </div>
+                    )
+                  )
+                : activePage === 'team' ? (
+                    hasPermission(actor, 'TEAM_MANAGE') ? <TeamPage /> : (
+                      <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-sm font-semibold text-amber-800">
+                        {t('Access restricted: Team & Roles management is Owner-only.', 'ခွင့်ပြုချက်မရှိပါ: ဝန်ထမ်းနှင့် ခွင့်ပြုချက်စီမံခြင်းကို ပိုင်ရှင်သာ ပြုလုပ်နိုင်ပါသည်။')}
+                      </div>
+                    )
+                  )
                 : <SettingsPage />}
             </div>
           </main>

@@ -9,7 +9,7 @@ import {
   registerQuantityOpeningStock,
 } from '../features/stock/stockService'
 import { createLocation } from '../features/warehouse/warehouseService'
-import { createSale, voidSale } from '../features/pos/posService'
+import { createSale, recordSaleDueCollection, voidSale } from '../features/pos/posService'
 import {
   createPurchaseOrder,
   createSupplier,
@@ -36,7 +36,14 @@ import {
 } from '../features/accounting/accountingService'
 import { getBusinessFinancialReport } from '../features/reports/reportsService'
 import { createLocalBackup, restoreLocalBackup } from '../features/settings/backupService'
-import { runSyncCycle } from '../services/syncEngine'
+import {
+  markConflictResolved,
+  retryFailedSyncItems,
+  runSyncCycle,
+  stripImeiUnitCost,
+  stripSaleCosts,
+  stripStockLedgerCost,
+} from '../services/syncEngine'
 import { assertPermission } from '../services/permissions'
 
 const ownerUser: UserProfileRecord = {
@@ -609,5 +616,259 @@ describe('The Boys Mobile POS — Core Business & Database Integrity', () => {
     expect(report.todaySales).toBe(0)
     expect(report.todayProfit).toBe(0)
     expect(report.monthlyGrossProfit).toBe(0)
+  })
+
+  it('strips sensitive financial fields for Firestore sync and separates protected financial docs', () => {
+    const { publicUnit, financialDoc: imeiFin } = stripImeiUnitCost({
+      imei: '356789012345671',
+      branchId: 'branch_a',
+      variantId: 'var_1',
+      status: 'IN_STOCK',
+      acquisitionCost: 2_800_000,
+      acquisitionCostKnown: true,
+    })
+    expect(publicUnit).not.toHaveProperty('acquisitionCost')
+    expect(publicUnit).not.toHaveProperty('acquisitionCostKnown')
+    expect(imeiFin?.acquisitionCost).toBe(2_800_000)
+
+    const { publicPayload, financialDoc: saleFin } = stripSaleCosts({
+      sale: {
+        id: 'sale_1',
+        branchId: 'branch_a',
+        totalAmount: 3_200_000,
+        discountAmount: 0,
+        totalCost: 2_800_000,
+      },
+      items: [
+        {
+          id: 'sitem_1',
+          variantId: 'var_1',
+          imei: '356789012345671',
+          quantity: 1,
+          unitPrice: 3_200_000,
+          unitCost: 2_800_000,
+          costKnown: true,
+        },
+      ],
+    })
+    expect((publicPayload.sale as Record<string, unknown>)).not.toHaveProperty('totalCost')
+    expect(((publicPayload.items as Array<Record<string, unknown>>)[0]!)).not.toHaveProperty('unitCost')
+    expect(saleFin?.totalCost).toBe(2_800_000)
+    expect(saleFin?.grossProfit).toBe(400_000)
+
+    const { publicPayload: publicLedger, financialDoc: ledgerFin } = stripStockLedgerCost({
+      entry: {
+        id: 'led_1',
+        branchId: 'branch_a',
+        variantId: 'var_1',
+        quantityDelta: 5,
+        unitCost: 15_000,
+        costKnown: true,
+        occurredAt: '2026-01-01T00:00:00.000Z',
+      },
+    })
+    expect((publicLedger.entry as Record<string, unknown>)).not.toHaveProperty('unitCost')
+    expect(ledgerFin?.unitCost).toBe(15_000)
+  })
+
+  it('prevents concurrent duplicate IMEI registration, enforces stock adjustment permissions, and queues PO IMEIs to syncOutbox', async () => {
+    const shopA = await createLocation({
+      type: 'BRANCH',
+      code: 'SHOP-A',
+      name: 'Shop A',
+      warehouseCode: 'WH-A',
+      warehouseName: 'Shop A Stock',
+    })
+    const whA = shopA.warehouses[0]!
+    const phone = await createProduct({
+      sku: 'PIX-9',
+      name: 'Pixel 9',
+      category: 'Smartphones',
+      trackingMode: 'IMEI',
+      variant: { sku: 'PIX-9-128', costingMethod: 'FIFO', retailPrice: 2_200_000 },
+    })
+    const phoneVar = (await db.variants.where('productId').equals(phone.id).toArray())[0]!
+    const acc = await createProduct({
+      sku: 'CABLE-C',
+      name: 'USB-C Cable',
+      category: 'Accessories',
+      trackingMode: 'QUANTITY',
+      variant: { sku: 'CABLE-C-1M', costingMethod: 'WEIGHTED_AVERAGE', retailPrice: 12_000 },
+    })
+    const accVar = (await db.variants.where('productId').equals(acc.id).toArray())[0]!
+
+    const salesStaff: UserProfileRecord = {
+      id: 'sales_a',
+      username: 'sales_a',
+      fullName: 'Sales A',
+      role: 'SALES_STAFF',
+      branchId: shopA.branch.id,
+      maxDiscountPercent: 5,
+      status: 'ACTIVE',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+
+    // Sales staff cannot adjust stock
+    await expect(
+      adjustQuantityStock(
+        {
+          branchId: shopA.branch.id,
+          warehouseId: whA.id,
+          variantId: accVar.id,
+          quantityDelta: 5,
+          reason: 'Unauthorized',
+          actorId: salesStaff.id,
+        },
+        salesStaff,
+      ),
+    ).rejects.toThrow(/Permission denied/i)
+
+    // Concurrent registration of same IMEI: exactly one succeeds, one fails
+    const results = await Promise.allSettled([
+      registerImeiOpeningStock(
+        {
+          branchId: shopA.branch.id,
+          warehouseId: whA.id,
+          variantId: phoneVar.id,
+          imei: '358888777766661',
+          costKnown: true,
+          unitCost: 1_900_000,
+        },
+        ownerUser,
+      ),
+      registerImeiOpeningStock(
+        {
+          branchId: shopA.branch.id,
+          warehouseId: whA.id,
+          variantId: phoneVar.id,
+          imei: '358888777766661',
+          costKnown: true,
+          unitCost: 1_900_000,
+        },
+        ownerUser,
+      ),
+    ])
+    const fulfilled = results.filter((r) => r.status === 'fulfilled')
+    const rejected = results.filter((r) => r.status === 'rejected')
+    expect(fulfilled).toHaveLength(1)
+    expect(rejected).toHaveLength(1)
+
+    // Purchase receiving queues IMEI_UNIT CREATE in syncOutbox
+    const sup = await createSupplier({ code: 'SUP-2', name: 'Distributor B' }, ownerUser)
+    const po = await createPurchaseOrder(
+      {
+        supplierId: sup.id,
+        branchId: shopA.branch.id,
+        warehouseId: whA.id,
+        items: [{ variantId: phoneVar.id, orderedQty: 1, unitCost: 1_850_000 }],
+      },
+      ownerUser,
+    )
+    await receivePurchaseOrder(
+      po.purchase.id,
+      [{ purchaseItemId: po.items[0]!.id, imeis: [{ imei: '358888777766662' }] }],
+      ownerUser,
+    )
+    const poImeiOutbox = await db.syncOutbox
+      .filter((o) => o.entityType === 'IMEI_UNIT' && o.entityId === '358888777766662' && o.operation === 'CREATE')
+      .first()
+    expect(poImeiOutbox).toBeDefined()
+  })
+
+  it('enforces due collection, cumulative refund limits, and offline sync recovery', async () => {
+    const shopA = await createLocation({
+      type: 'BRANCH',
+      code: 'SHOP-A',
+      name: 'Shop A',
+      warehouseCode: 'WH-A',
+      warehouseName: 'Shop A Stock',
+    })
+    const whA = shopA.warehouses[0]!
+    const acc = await createProduct({
+      sku: 'EAR-1',
+      name: 'Earbuds',
+      category: 'Accessories',
+      trackingMode: 'QUANTITY',
+      variant: { sku: 'EAR-1-WHT', costingMethod: 'WEIGHTED_AVERAGE', retailPrice: 50_000 },
+    })
+    const accVar = (await db.variants.where('productId').equals(acc.id).toArray())[0]!
+
+    await registerQuantityOpeningStock(
+      {
+        branchId: shopA.branch.id,
+        warehouseId: whA.id,
+        variantId: accVar.id,
+        quantity: 10,
+        costKnown: true,
+        unitCost: 30_000,
+      },
+      ownerUser,
+    )
+
+    // Partial payment sale (2 * 50,000 = 100,000; paid 60,000)
+    const saleRes = await createSale(
+      {
+        branchId: shopA.branch.id,
+        warehouseId: whA.id,
+        customerName: 'Ko Ko',
+        items: [{ variantId: accVar.id, trackingMode: 'QUANTITY', quantity: 2, unitPrice: 50_000 }],
+        payments: [{ method: 'CASH', amount: 60_000 }],
+        allowPartialPayment: true,
+      },
+      ownerUser,
+    )
+    expect(saleRes.sale.paymentStatus).toBe('PARTIAL')
+
+    // Over-collection fails
+    await expect(
+      recordSaleDueCollection({ saleId: saleRes.sale.id, method: 'KBZPAY', amount: 50_000 }, ownerUser),
+    ).rejects.toThrow(/exceeds remaining balance/i)
+
+    // Valid due collection completes payment
+    const collected = await recordSaleDueCollection(
+      { saleId: saleRes.sale.id, method: 'KBZPAY', amount: 40_000 },
+      ownerUser,
+    )
+    expect(collected.paymentStatus).toBe('PAID')
+    expect(collected.paidAmount).toBe(100_000)
+
+    // Return 1 unit for 50,000 MMK
+    await createReturnRequest(
+      {
+        saleId: saleRes.sale.id,
+        saleItemId: saleRes.items[0]!.id,
+        quantity: 1,
+        returnType: 'REFUND',
+        reason: 'Defective left bud',
+        refundAmount: 50_000,
+      },
+      ownerUser,
+    )
+
+    // Attempting to return 2 more units (total 3 > 2 sold) fails
+    await expect(
+      createReturnRequest(
+        {
+          saleId: saleRes.sale.id,
+          saleItemId: saleRes.items[0]!.id,
+          quantity: 2,
+          returnType: 'REFUND',
+          reason: 'Extra',
+          refundAmount: 50_000,
+        },
+        ownerUser,
+      ),
+    ).rejects.toThrow(/already returned or pending/i)
+
+    // Offline outbox retry & conflict resolution helpers work cleanly
+    const anyOutbox = await db.syncOutbox.toCollection().first()
+    expect(anyOutbox).toBeDefined()
+    await db.syncOutbox.update(anyOutbox!.id, { status: 'FAILED', lastError: 'Network timeout' })
+    const retryRes = await retryFailedSyncItems()
+    expect(retryRes.mode).toBe('SINGLE_DEVICE_LOCAL')
+    await markConflictResolved(anyOutbox!.id, 'SYNCED')
+    const resolved = await db.syncOutbox.get(anyOutbox!.id)
+    expect(resolved?.status).toBe('SYNCED')
   })
 })

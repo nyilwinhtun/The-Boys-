@@ -406,7 +406,11 @@ export interface AdjustQuantityStockInput {
   eventId?: string
 }
 
-export async function adjustQuantityStock(input: AdjustQuantityStockInput): Promise<StockLedgerRecord> {
+export async function adjustQuantityStock(
+  input: AdjustQuantityStockInput,
+  actor?: UserProfileRecord,
+): Promise<StockLedgerRecord> {
+  if (actor) assertPermission(actor, 'STOCK_ADJUST', input.branchId)
   const reason = input.reason.trim()
   if (!reason) throw new Error('A reason is required for stock adjustments.')
   if (!Number.isInteger(input.quantityDelta) || input.quantityDelta === 0) {

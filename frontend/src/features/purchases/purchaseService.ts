@@ -322,16 +322,33 @@ export async function receivePurchaseOrder(
               role: 'PRIMARY',
               registeredAt: now,
             }
+            const secondaryReg: ImeiRegistryRecord | undefined = secondaryImei
+              ? {
+                  imei: secondaryImei,
+                  unitImei: imei,
+                  role: 'SECONDARY',
+                  registeredAt: now,
+                }
+              : undefined
             await db.imeiUnits.add(unit)
             await db.imeiRegistry.add(primaryReg)
-            if (secondaryImei) {
-              await db.imeiRegistry.add({
-                imei: secondaryImei,
-                unitImei: imei,
-                role: 'SECONDARY',
-                registeredAt: now,
-              })
+            if (secondaryReg) {
+              await db.imeiRegistry.add(secondaryReg)
             }
+            await db.syncOutbox.add(
+              buildSyncOutboxRecord({
+                idempotencyKey: createOutboxIdempotencyKey('po', 'IMEI_UNIT', imei, 'CREATE'),
+                entityType: 'IMEI_UNIT',
+                entityId: imei,
+                operation: 'CREATE',
+                payload: {
+                  unit,
+                  primaryRegistry: primaryReg,
+                  ...(secondaryReg ? { secondaryRegistry: secondaryReg } : {}),
+                },
+                createdAt: now,
+              }),
+            )
             await writeStockLedgerEntryInTransaction(
               {
                 eventId: `po-recv:${purchase.id}:${imei}`,
@@ -487,6 +504,28 @@ export async function recordSupplierPayment(
       updatedAt: now,
     }
     await db.purchases.put(updated)
+    await db.auditLogs.add(
+      buildAuditLogRecord({
+        entityType: 'PURCHASE',
+        entityId: purchase.id,
+        action: 'UPDATE',
+        actorId: actor.id,
+        occurredAt: now,
+        before: { paidAmount: purchase.paidAmount, paymentStatus: purchase.paymentStatus },
+        after: { paidAmount: updated.paidAmount, paymentStatus: updated.paymentStatus },
+        reason: input.note || `Supplier payment for ${purchase.purchaseNumber}`,
+      }),
+    )
+    await db.syncOutbox.add(
+      buildSyncOutboxRecord({
+        idempotencyKey: createOutboxIdempotencyKey('po', 'PURCHASE', purchase.id, 'UPDATE', `PAY:${now}`),
+        entityType: 'PURCHASE',
+        entityId: purchase.id,
+        operation: 'UPDATE',
+        payload: { purchase: updated },
+        createdAt: now,
+      }),
+    )
     return updated
   })
 }

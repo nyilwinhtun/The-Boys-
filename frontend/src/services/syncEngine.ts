@@ -67,6 +67,104 @@ function getCollectionName(entityType: SyncOutboxRecord['entityType']): string {
   }
 }
 
+export function stripImeiUnitCost(unit: Record<string, unknown>): {
+  publicUnit: Record<string, unknown>
+  financialDoc: Record<string, unknown> | null
+} {
+  const { acquisitionCost, acquisitionCostKnown, ...publicUnit } = unit
+  if (acquisitionCost === undefined && acquisitionCostKnown === undefined) {
+    return { publicUnit, financialDoc: null }
+  }
+  return {
+    publicUnit,
+    financialDoc: {
+      imei: unit.imei,
+      ...(typeof unit.branchId === 'string' ? { branchId: unit.branchId } : {}),
+      ...(acquisitionCost !== undefined ? { acquisitionCost } : {}),
+      ...(acquisitionCostKnown !== undefined ? { acquisitionCostKnown } : {}),
+      ...(unit.sourceType !== undefined ? { sourceType: unit.sourceType } : {}),
+      ...(unit.purchaseId !== undefined ? { purchaseId: unit.purchaseId } : {}),
+      ...(unit.tradeInId !== undefined ? { tradeInId: unit.tradeInId } : {}),
+      updatedAt: unit.updatedAt ?? new Date().toISOString(),
+    },
+  }
+}
+
+export function stripSaleCosts(payload: Record<string, unknown>): {
+  publicPayload: Record<string, unknown>
+  financialDoc: Record<string, unknown> | null
+} {
+  const sale = payload.sale as Record<string, unknown> | undefined
+  if (!sale) return { publicPayload: payload, financialDoc: null }
+
+  const { totalCost, ...publicSale } = sale
+  const items = Array.isArray(payload.items) ? (payload.items as Array<Record<string, unknown>>) : undefined
+  const publicItems = items?.map((item) => {
+    const { unitCost: _uc, costKnown: _ck, ...rest } = item
+    return rest
+  })
+
+  const itemCosts = items?.map((item) => ({
+    saleItemId: item.id,
+    variantId: item.variantId,
+    ...(item.imei ? { imei: item.imei } : {}),
+    quantity: item.quantity,
+    unitCost: item.unitCost ?? 0,
+    costKnown: item.costKnown ?? true,
+  }))
+
+  const hasFinancialData = totalCost !== undefined || (itemCosts && itemCosts.length > 0)
+  const totalAmount = typeof sale.totalAmount === 'number' ? sale.totalAmount : 0
+  const numericTotalCost = typeof totalCost === 'number' ? totalCost : 0
+
+  return {
+    publicPayload: {
+      ...payload,
+      sale: publicSale,
+      ...(publicItems ? { items: publicItems } : {}),
+    },
+    financialDoc: hasFinancialData
+      ? {
+          saleId: sale.id,
+          branchId: sale.branchId,
+          totalAmount,
+          discountAmount: sale.discountAmount ?? 0,
+          totalCost: numericTotalCost,
+          grossProfit: totalAmount - numericTotalCost,
+          ...(itemCosts ? { itemCosts } : {}),
+          occurredAt: sale.occurredAt ?? sale.createdAt,
+          updatedAt: sale.updatedAt ?? new Date().toISOString(),
+        }
+      : null,
+  }
+}
+
+export function stripStockLedgerCost(payload: Record<string, unknown>): {
+  publicPayload: Record<string, unknown>
+  financialDoc: Record<string, unknown> | null
+} {
+  const entry = payload.entry as Record<string, unknown> | undefined
+  if (!entry) return { publicPayload: payload, financialDoc: null }
+
+  const { unitCost, costKnown, ...publicEntry } = entry
+  if (unitCost === undefined && costKnown === undefined) {
+    return { publicPayload: payload, financialDoc: null }
+  }
+
+  return {
+    publicPayload: { ...payload, entry: publicEntry },
+    financialDoc: {
+      entryId: entry.id,
+      branchId: entry.branchId,
+      variantId: entry.variantId,
+      quantityDelta: entry.quantityDelta,
+      ...(unitCost !== undefined ? { unitCost } : {}),
+      ...(costKnown !== undefined ? { costKnown } : {}),
+      occurredAt: entry.occurredAt,
+    },
+  }
+}
+
 async function syncSingleRecordToFirestore(
   firestore: Firestore,
   item: SyncOutboxRecord,
@@ -77,6 +175,7 @@ async function syncSingleRecordToFirestore(
     const unit = item.payload.unit as Record<string, unknown> | undefined
     const imei = (unit?.imei as string) ?? item.entityId
     const secondaryImei = unit?.secondaryImei as string | undefined
+    const { publicUnit, financialDoc } = stripImeiUnitCost(unit ?? {})
 
     try {
       await runTransaction(firestore, async (tx) => {
@@ -102,10 +201,17 @@ async function syncSingleRecordToFirestore(
         tx.set(reg1Ref, { imei, unitImei: imei, role: 'PRIMARY', registeredAt: item.createdAt })
         const unitBranchId = typeof unit?.branchId === 'string' ? unit.branchId : undefined
         tx.set(doc(firestore, 'imeiUnits', imei), {
-          ...unit,
+          ...publicUnit,
           ...(unitBranchId ? { branchId: unitBranchId } : {}),
           idempotencyKey: item.idempotencyKey,
         }, { merge: true })
+        if (financialDoc) {
+          tx.set(doc(firestore, 'imeiFinancials', imei), {
+            ...financialDoc,
+            idempotencyKey: item.idempotencyKey,
+            syncedAt: new Date().toISOString(),
+          }, { merge: true })
+        }
       })
       return { status: 'SYNCED' }
     } catch (err) {
@@ -115,6 +221,30 @@ async function syncSingleRecordToFirestore(
       }
       throw err
     }
+  }
+
+  if (item.entityType === 'IMEI_UNIT' && item.operation === 'UPDATE') {
+    const unit = item.payload.unit as Record<string, unknown> | undefined
+    const imei = (unit?.imei as string) ?? item.entityId
+    const { publicUnit, financialDoc } = stripImeiUnitCost(unit ?? {})
+    const unitBranchId = typeof unit?.branchId === 'string' ? unit.branchId : undefined
+
+    await runTransaction(firestore, async (tx) => {
+      tx.set(doc(firestore, 'imeiUnits', imei), {
+        ...publicUnit,
+        ...(unitBranchId ? { branchId: unitBranchId } : {}),
+        idempotencyKey: item.idempotencyKey,
+        syncedAt: new Date().toISOString(),
+      }, { merge: true })
+      if (financialDoc && unitBranchId) {
+        tx.set(doc(firestore, 'imeiFinancials', imei), {
+          ...financialDoc,
+          idempotencyKey: item.idempotencyKey,
+          syncedAt: new Date().toISOString(),
+        }, { merge: true })
+      }
+    })
+    return { status: 'SYNCED' }
   }
 
   await runTransaction(firestore, async (tx) => {
@@ -130,8 +260,40 @@ async function syncSingleRecordToFirestore(
     ) {
       return
     }
-    // Hoist branchId to top-level so Firestore Security Rules can enforce branch isolation
-    const payloadObj = item.payload as Record<string, Record<string, unknown> | unknown>
+
+    let payloadToWrite: Record<string, unknown> = item.payload
+    if (item.entityType === 'SALE') {
+      const stripped = stripSaleCosts(item.payload)
+      payloadToWrite = stripped.publicPayload
+      if (stripped.financialDoc) {
+        tx.set(
+          doc(firestore, 'saleFinancials', item.entityId),
+          {
+            ...stripped.financialDoc,
+            idempotencyKey: item.idempotencyKey,
+            syncedAt: new Date().toISOString(),
+          },
+          { merge: true },
+        )
+      }
+    } else if (item.entityType === 'STOCK_LEDGER') {
+      const stripped = stripStockLedgerCost(item.payload)
+      payloadToWrite = stripped.publicPayload
+      if (stripped.financialDoc) {
+        tx.set(
+          doc(firestore, 'stockLedgerFinancials', item.entityId),
+          {
+            ...stripped.financialDoc,
+            idempotencyKey: item.idempotencyKey,
+            syncedAt: new Date().toISOString(),
+          },
+          { merge: true },
+        )
+      }
+    }
+
+    // Hoist branchId (and transfer branch IDs) to top-level so Firestore Security Rules can enforce branch isolation
+    const payloadObj = payloadToWrite as Record<string, Record<string, unknown> | unknown>
     const nestedBranchId =
       (typeof payloadObj.branchId === 'string' ? payloadObj.branchId : undefined)
       ?? (payloadObj.sale && typeof (payloadObj.sale as Record<string, unknown>).branchId === 'string' ? (payloadObj.sale as Record<string, unknown>).branchId as string : undefined)
@@ -142,13 +304,24 @@ async function syncSingleRecordToFirestore(
       ?? (payloadObj.purchase && typeof (payloadObj.purchase as Record<string, unknown>).branchId === 'string' ? (payloadObj.purchase as Record<string, unknown>).branchId as string : undefined)
       ?? (payloadObj.account && typeof (payloadObj.account as Record<string, unknown>).branchId === 'string' ? (payloadObj.account as Record<string, unknown>).branchId as string : undefined)
       ?? (payloadObj.returnRecord && typeof (payloadObj.returnRecord as Record<string, unknown>).branchId === 'string' ? (payloadObj.returnRecord as Record<string, unknown>).branchId as string : undefined)
+      ?? (payloadObj.tradeIn && typeof (payloadObj.tradeIn as Record<string, unknown>).branchId === 'string' ? (payloadObj.tradeIn as Record<string, unknown>).branchId as string : undefined)
       ?? (payloadObj.warranty && typeof (payloadObj.warranty as Record<string, unknown>).branchId === 'string' ? (payloadObj.warranty as Record<string, unknown>).branchId as string : undefined)
+
+    const transferObj = payloadObj.transfer as Record<string, unknown> | undefined
+    const transferBranches =
+      item.entityType === 'TRANSFER' && transferObj
+        ? {
+            ...(typeof transferObj.fromBranchId === 'string' ? { fromBranchId: transferObj.fromBranchId } : {}),
+            ...(typeof transferObj.toBranchId === 'string' ? { toBranchId: transferObj.toBranchId } : {}),
+          }
+        : {}
 
     tx.set(
       targetRef,
       {
-        ...item.payload,
+        ...payloadToWrite,
         ...(nestedBranchId ? { branchId: nestedBranchId } : {}),
+        ...transferBranches,
         idempotencyKey: item.idempotencyKey,
         syncedAt: new Date().toISOString(),
       },

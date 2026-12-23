@@ -115,6 +115,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (firebaseConfigured) {
       const unsub = subscribeFirebaseAuth((user, _fbUser, err) => {
         setActor(user)
+        if (user && user.role !== 'OWNER' && user.role !== 'ACCOUNTANT' && user.branchId) {
+          setActiveBranchIdState(user.branchId)
+          localStorage.setItem('the_boys_branch', user.branchId)
+        }
         setAuthError(err ?? '')
         setAuthLoading(false)
       })
@@ -136,13 +140,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [firebaseConfigured, refreshAppState])
 
   useEffect(() => {
-    if (!firebaseConfigured) return
+    if (!firebaseConfigured || !actor) return
     const handleOnline = () => {
       void runSyncCycle().then(() => refreshAppState())
     }
     window.addEventListener('online', handleOnline)
-    return () => window.removeEventListener('online', handleOnline)
-  }, [firebaseConfigured, refreshAppState])
+    const retryTimer = window.setInterval(() => {
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        void runSyncCycle().then(() => refreshAppState())
+      }
+    }, 30_000)
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      window.clearInterval(retryTimer)
+    }
+  }, [firebaseConfigured, actor, refreshAppState])
 
   const switchLocalOperator = useCallback(
     async (userId: string, pin?: string) => {

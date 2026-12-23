@@ -147,6 +147,16 @@ export async function markTradeInInspecting(
         after: { status: 'INSPECTING' },
       }),
     )
+    await db.syncOutbox.add(
+      buildSyncOutboxRecord({
+        idempotencyKey: createOutboxIdempotencyKey('ti', 'TRADE_IN', ti.id, 'UPDATE', `INSPECT:${now}`),
+        entityType: 'TRADE_IN',
+        entityId: ti.id,
+        operation: 'UPDATE',
+        payload: { tradeIn: updated },
+        createdAt: now,
+      }),
+    )
     return updated
   })
 }
@@ -296,15 +306,18 @@ export async function registerApprovedTradeInToStock(
         role: 'PRIMARY',
         registeredAt: now,
       }
+      const secondaryReg: ImeiRegistryRecord | undefined = ti.secondaryImei
+        ? {
+            imei: ti.secondaryImei,
+            unitImei: ti.imei,
+            role: 'SECONDARY',
+            registeredAt: now,
+          }
+        : undefined
       await db.imeiUnits.add(unit)
       await db.imeiRegistry.add(primaryReg)
-      if (ti.secondaryImei) {
-        await db.imeiRegistry.add({
-          imei: ti.secondaryImei,
-          unitImei: ti.imei,
-          role: 'SECONDARY',
-          registeredAt: now,
-        })
+      if (secondaryReg) {
+        await db.imeiRegistry.add(secondaryReg)
       }
 
       await writeStockLedgerEntryInTransaction(
@@ -341,7 +354,21 @@ export async function registerApprovedTradeInToStock(
           entityType: 'IMEI_UNIT',
           entityId: unit.imei,
           operation: 'CREATE',
-          payload: { unit, primaryRegistry: primaryReg },
+          payload: {
+            unit,
+            primaryRegistry: primaryReg,
+            ...(secondaryReg ? { secondaryRegistry: secondaryReg } : {}),
+          },
+          createdAt: now,
+        }),
+      )
+      await db.syncOutbox.add(
+        buildSyncOutboxRecord({
+          idempotencyKey: createOutboxIdempotencyKey('ti', 'TRADE_IN', ti.id, 'UPDATE', `STOCK:${now}`),
+          entityType: 'TRADE_IN',
+          entityId: ti.id,
+          operation: 'UPDATE',
+          payload: { tradeIn: updated },
           createdAt: now,
         }),
       )

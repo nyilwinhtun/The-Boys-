@@ -6,6 +6,7 @@ import {
 import { useAppContext } from '../../app/AppContext'
 import type { PageKey } from '../../app/navigation'
 import { formatMmk } from '../../lib/money'
+import { hasPermission } from '../../services/permissions'
 import { getBusinessFinancialReport, type FinancialReportSummary } from '../reports/reportsService'
 import { LocalDatabaseStatus } from '../system/LocalDatabaseStatus'
 
@@ -14,12 +15,15 @@ export function Dashboard({ onNavigate }: { onNavigate: (page: PageKey) => void 
   const [report, setReport] = useState<FinancialReportSummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  const canViewReports = hasPermission(actor, 'REPORTS_VIEW')
+  const canViewAccounting = hasPermission(actor, 'ACCOUNTING_VIEW')
+  const scopedBranchId = actor && actor.role !== 'OWNER' && actor.role !== 'ACCOUNTANT' ? actor.branchId : undefined
 
   async function loadSummary() {
     setLoading(true)
     setLoadError('')
     try {
-      const data = await getBusinessFinancialReport()
+      const data = await getBusinessFinancialReport(scopedBranchId)
       setReport(data)
     } catch (cause) {
       setLoadError(cause instanceof Error ? cause.message : 'Could not load business summary.')
@@ -30,7 +34,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (page: PageKey) => void 
 
   useEffect(() => {
     void loadSummary()
-  }, [])
+  }, [scopedBranchId])
 
   const quickActions = [
     { title: t('POS & Sales', 'အရောင်းကောင်တာ'), description: t('Scan IMEI or barcode & print receipt', 'IMEI/Barcode စကန်ဖတ်၍ ရောင်းချရန်'), page: 'pos' as PageKey, icon: ShoppingCart },
@@ -77,11 +81,13 @@ export function Dashboard({ onNavigate }: { onNavigate: (page: PageKey) => void 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">{t("Today's Sales & Profit", 'ယနေ့အရောင်းနှင့် အမြတ်')}</span>
+            <span className="text-xs font-semibold text-slate-500">{canViewReports ? t("Today's Sales & Profit", 'ယနေ့အရောင်းနှင့် အမြတ်') : t("Today's Sales", 'ယနေ့အရောင်း')}</span>
             <TrendingUp size={17} className="text-blue-600" />
           </div>
           <p className="mt-2 text-2xl font-extrabold text-slate-950 dark:text-white">{loading ? '…' : formatMmk(report?.todaySales ?? 0)}</p>
-          <p className="mt-1 text-xs font-semibold text-emerald-600">{t('Gross profit', 'အကြမ်းအမြတ်')}: {loading ? '…' : formatMmk(report?.todayProfit ?? 0)}</p>
+          {canViewReports && (
+            <p className="mt-1 text-xs font-semibold text-emerald-600">{t('Gross profit', 'အကြမ်းအမြတ်')}: {loading ? '…' : formatMmk(report?.todayProfit ?? 0)}</p>
+          )}
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
@@ -90,7 +96,9 @@ export function Dashboard({ onNavigate }: { onNavigate: (page: PageKey) => void 
             <ShoppingBag size={17} className="text-violet-600" />
           </div>
           <p className="mt-2 text-2xl font-extrabold text-slate-950 dark:text-white">{loading ? '…' : formatMmk(report?.monthlySales ?? 0)}</p>
-          <p className="mt-1 text-xs text-slate-500">{t('Net profit', 'အသားတင်အမြတ်')}: {loading ? '…' : formatMmk(report?.monthlyNetProfit ?? 0)}</p>
+          {canViewReports && (
+            <p className="mt-1 text-xs text-slate-500">{t('Net profit', 'အသားတင်အမြတ်')}: {loading ? '…' : formatMmk(report?.monthlyNetProfit ?? 0)}</p>
+          )}
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
@@ -102,18 +110,20 @@ export function Dashboard({ onNavigate }: { onNavigate: (page: PageKey) => void 
           <p className="mt-1 text-xs text-slate-500">{report?.imeiPhoneCount ?? 0} IMEI · {report?.accessoryStockCount ?? 0} {t('Accessories', 'အပိုပစ္စည်း')}</p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">{t('Cash / KPay / Wave', 'ငွေလက်ကျန်များ')}</span>
-            <Wallet size={17} className="text-amber-600" />
+        {canViewAccounting && (
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-500">{t('Cash / KPay / Wave', 'ငွေလက်ကျန်များ')}</span>
+              <Wallet size={17} className="text-amber-600" />
+            </div>
+            <p className="mt-2 text-xl font-extrabold text-slate-950 dark:text-white">
+              {loading ? '…' : formatMmk((report?.cashBalance ?? 0) + (report?.kbzPayBalance ?? 0) + (report?.wavePayBalance ?? 0))}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500">
+              C: {formatMmk(report?.cashBalance ?? 0)} · K: {formatMmk(report?.kbzPayBalance ?? 0)} · W: {formatMmk(report?.wavePayBalance ?? 0)}
+            </p>
           </div>
-          <p className="mt-2 text-xl font-extrabold text-slate-950 dark:text-white">
-            {loading ? '…' : formatMmk((report?.cashBalance ?? 0) + (report?.kbzPayBalance ?? 0) + (report?.wavePayBalance ?? 0))}
-          </p>
-          <p className="mt-1 text-[11px] text-slate-500">
-            C: {formatMmk(report?.cashBalance ?? 0)} · K: {formatMmk(report?.kbzPayBalance ?? 0)} · W: {formatMmk(report?.wavePayBalance ?? 0)}
-          </p>
-        </div>
+        )}
       </div>
 
       {/* Operational Alerts */}

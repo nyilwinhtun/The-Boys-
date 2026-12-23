@@ -209,13 +209,24 @@ export async function createSale(
           const warrantyMonths = rawItem.warrantyMonths ?? 12
           const warrantyExpiry = warrantyMonths > 0 ? addMonthsIso(now, warrantyMonths) : undefined
 
-          await db.imeiUnits.put({
+          const soldUnit = {
             ...unit,
-            status: 'SOLD',
+            status: 'SOLD' as const,
             saleId,
             ...(warrantyExpiry ? { warrantyExpiry } : {}),
             updatedAt: now,
-          })
+          }
+          await db.imeiUnits.put(soldUnit)
+          await db.syncOutbox.add(
+            buildSyncOutboxRecord({
+              idempotencyKey: createOutboxIdempotencyKey('pos', 'IMEI_UNIT', imei, 'UPDATE', `${saleId}:${now}`),
+              entityType: 'IMEI_UNIT',
+              entityId: imei,
+              operation: 'UPDATE',
+              payload: { unit: soldUnit },
+              createdAt: now,
+            }),
+          )
 
           await writeStockLedgerEntryInTransaction(
             {
@@ -482,11 +493,22 @@ export async function voidSale(
           const unit = await db.imeiUnits.get(item.imei)
           if (unit) {
             const { saleId: _oldSaleId, warrantyExpiry: _oldWar, ...rest } = unit
-            await db.imeiUnits.put({
+            const restoredUnit = {
               ...rest,
-              status: 'IN_STOCK',
+              status: 'IN_STOCK' as const,
               updatedAt: now,
-            })
+            }
+            await db.imeiUnits.put(restoredUnit)
+            await db.syncOutbox.add(
+              buildSyncOutboxRecord({
+                idempotencyKey: createOutboxIdempotencyKey('pos', 'IMEI_UNIT', item.imei, 'UPDATE', `VOID:${sale.id}:${now}`),
+                entityType: 'IMEI_UNIT',
+                entityId: item.imei,
+                operation: 'UPDATE',
+                payload: { unit: restoredUnit },
+                createdAt: now,
+              }),
+            )
           }
           await writeStockLedgerEntryInTransaction(
             {
@@ -600,7 +622,7 @@ export async function recordSaleDueCollection(
   assertWholeMmk(input.amount, 'Collection amount')
   if (input.amount <= 0) throw new Error('Collection amount must be greater than zero.')
 
-  return db.transaction('rw', [db.sales, db.cashAccounts, db.payments, db.auditLogs, db.syncOutbox], async () => {
+  return db.transaction('rw', [db.branches, db.sales, db.cashAccounts, db.payments, db.auditLogs, db.syncOutbox], async () => {
     const sale = await db.sales.get(input.saleId)
     if (!sale) throw new Error('Sale not found.')
     assertPermission(actor, 'POS_SELL', sale.branchId)

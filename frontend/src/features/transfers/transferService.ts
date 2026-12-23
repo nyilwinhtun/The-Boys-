@@ -206,11 +206,22 @@ export async function dispatchTransfer(transferId: string, actor: UserProfileRec
           if (!unit || unit.status !== 'IN_STOCK' || unit.warehouseId !== transfer.fromWarehouseId) {
             throw new Error(`IMEI ${item.imei} is not available in the source warehouse.`)
           }
-          await db.imeiUnits.put({
+          const reservedUnit = {
             ...unit,
-            status: 'RESERVED',
+            status: 'RESERVED' as const,
             updatedAt: now,
-          })
+          }
+          await db.imeiUnits.put(reservedUnit)
+          await db.syncOutbox.add(
+            buildSyncOutboxRecord({
+              idempotencyKey: createOutboxIdempotencyKey('trf', 'IMEI_UNIT', item.imei, 'UPDATE', `DISPATCH:${transfer.id}:${now}`),
+              entityType: 'IMEI_UNIT',
+              entityId: item.imei,
+              operation: 'UPDATE',
+              payload: { unit: reservedUnit },
+              createdAt: now,
+            }),
+          )
           await writeStockLedgerEntryInTransaction(
             {
               eventId: `trf-out:${transfer.id}:${item.id}`,
@@ -336,13 +347,24 @@ export async function receiveTransfer(
           const unit = await db.imeiUnits.get(item.imei)
           if (unit) {
             if (receivedQty === 1) {
-              await db.imeiUnits.put({
+              const receivedUnit = {
                 ...unit,
-                status: 'IN_STOCK',
+                status: 'IN_STOCK' as const,
                 branchId: transfer.toBranchId,
                 warehouseId: transfer.toWarehouseId,
                 updatedAt: now,
-              })
+              }
+              await db.imeiUnits.put(receivedUnit)
+              await db.syncOutbox.add(
+                buildSyncOutboxRecord({
+                  idempotencyKey: createOutboxIdempotencyKey('trf', 'IMEI_UNIT', item.imei, 'UPDATE', `RECEIVE:${transfer.id}:${now}`),
+                  entityType: 'IMEI_UNIT',
+                  entityId: item.imei,
+                  operation: 'UPDATE',
+                  payload: { unit: receivedUnit },
+                  createdAt: now,
+                }),
+              )
               await writeStockLedgerEntryInTransaction(
                 {
                   eventId: `trf-in:${transfer.id}:${item.id}`,
@@ -364,12 +386,23 @@ export async function receiveTransfer(
                 { auditReason: `Transfer received ${transfer.transferNumber}` },
               )
             } else {
-              await db.imeiUnits.put({
+              const damagedUnit = {
                 ...unit,
-                status: 'DAMAGED',
+                status: 'DAMAGED' as const,
                 notes: line?.discrepancyNote?.trim() || 'Missing/damaged during transfer',
                 updatedAt: now,
-              })
+              }
+              await db.imeiUnits.put(damagedUnit)
+              await db.syncOutbox.add(
+                buildSyncOutboxRecord({
+                  idempotencyKey: createOutboxIdempotencyKey('trf', 'IMEI_UNIT', item.imei, 'UPDATE', `DAMAGED:${transfer.id}:${now}`),
+                  entityType: 'IMEI_UNIT',
+                  entityId: item.imei,
+                  operation: 'UPDATE',
+                  payload: { unit: damagedUnit },
+                  createdAt: now,
+                }),
+              )
             }
           }
         } else if (receivedQty > 0) {

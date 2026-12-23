@@ -51,17 +51,24 @@ export async function createReturnRequest(
 
     const item = await db.saleItems.get(input.saleItemId)
     if (!item || item.saleId !== sale.id) throw new Error('Sale item not found.')
-    if (input.quantity > item.quantity) {
-      throw new Error(`Cannot return ${input.quantity}; only ${item.quantity} sold.`)
+    const existingSaleReturns = await db.returns.where('saleId').equals(sale.id).toArray()
+    const activeSaleReturns = existingSaleReturns.filter((r) => r.status !== 'REJECTED')
+    const alreadyReturnedQty = activeSaleReturns
+      .filter((r) => r.saleItemId === item.id)
+      .reduce((sum, r) => sum + r.quantity, 0)
+    if (alreadyReturnedQty + input.quantity > item.quantity) {
+      throw new Error(`Cannot return ${input.quantity}; ${alreadyReturnedQty} of ${item.quantity} already returned or pending.`)
     }
-    if (item.trackingMode === 'IMEI' && input.quantity !== 1) {
-      throw new Error('IMEI return quantity must be 1.')
-    }
+    const alreadyRefunded = activeSaleReturns
+      .filter((r) => r.returnType === 'REFUND')
+      .reduce((sum, r) => sum + r.refundAmount, 0)
     if (input.refundAmount > item.subtotal) {
       throw new Error('Refund amount cannot exceed the sold item subtotal.')
     }
-    if (input.returnType === 'REFUND' && input.refundAmount > sale.paidAmount) {
-      throw new Error(`Refund amount cannot exceed the amount paid (${sale.paidAmount.toLocaleString()} MMK).`)
+    if (input.returnType === 'REFUND' && alreadyRefunded + input.refundAmount > sale.paidAmount) {
+      throw new Error(
+        `Cumulative refund (${(alreadyRefunded + input.refundAmount).toLocaleString()} MMK) cannot exceed the amount paid (${sale.paidAmount.toLocaleString()} MMK).`,
+      )
     }
 
     const now = new Date().toISOString()
@@ -177,6 +184,16 @@ export async function inspectAndCompleteReturn(
             reason: input.inspectionNotes.trim(),
           }),
         )
+        await db.syncOutbox.add(
+          buildSyncOutboxRecord({
+            idempotencyKey: createOutboxIdempotencyKey('ret', 'RETURN', ret.id, 'UPDATE', `REJECT:${now}`),
+            entityType: 'RETURN',
+            entityId: ret.id,
+            operation: 'UPDATE',
+            payload: { returnRecord: rejected },
+            createdAt: now,
+          }),
+        )
         return rejected
       }
 
@@ -188,13 +205,24 @@ export async function inspectAndCompleteReturn(
         if (unit) {
           const { saleId: _oldSaleId, ...rest } = unit
           if (shouldRestock) {
-            await db.imeiUnits.put({
+            const restockedUnit = {
               ...rest,
-              status: 'IN_STOCK',
+              status: 'IN_STOCK' as const,
               branchId: ret.branchId,
               warehouseId: ret.warehouseId,
               updatedAt: now,
-            })
+            }
+            await db.imeiUnits.put(restockedUnit)
+            await db.syncOutbox.add(
+              buildSyncOutboxRecord({
+                idempotencyKey: createOutboxIdempotencyKey('ret', 'IMEI_UNIT', ret.imei, 'UPDATE', `RESTOCK:${ret.id}:${now}`),
+                entityType: 'IMEI_UNIT',
+                entityId: ret.imei,
+                operation: 'UPDATE',
+                payload: { unit: restockedUnit },
+                createdAt: now,
+              }),
+            )
             await writeStockLedgerEntryInTransaction(
               {
                 eventId: `ret-in:${ret.id}:${ret.imei}`,
@@ -216,15 +244,27 @@ export async function inspectAndCompleteReturn(
               { auditReason: input.inspectionNotes.trim() },
             )
           } else {
-            await db.imeiUnits.put({
+            const updatedUnit = {
               ...rest,
-              status: markDamaged ? 'DAMAGED' : 'RETURNED',
+              status: (markDamaged ? 'DAMAGED' : 'RETURNED') as 'DAMAGED' | 'RETURNED',
               notes: input.inspectionNotes.trim(),
               updatedAt: now,
-            })
+            }
+            await db.imeiUnits.put(updatedUnit)
+            await db.syncOutbox.add(
+              buildSyncOutboxRecord({
+                idempotencyKey: createOutboxIdempotencyKey('ret', 'IMEI_UNIT', ret.imei, 'UPDATE', `${updatedUnit.status}:${ret.id}:${now}`),
+                entityType: 'IMEI_UNIT',
+                entityId: ret.imei,
+                operation: 'UPDATE',
+                payload: { unit: updatedUnit },
+                createdAt: now,
+              }),
+            )
           }
         }
       } else if (shouldRestock) {
+        const saleItem = await db.saleItems.get(ret.saleItemId)
         await writeStockLedgerEntryInTransaction(
           {
             eventId: `ret-in:${ret.id}`,
@@ -233,6 +273,7 @@ export async function inspectAndCompleteReturn(
             branchId: ret.branchId,
             trackingMode: 'QUANTITY',
             quantityDelta: ret.quantity,
+            ...(saleItem ? { unitCost: saleItem.unitCost, costKnown: saleItem.costKnown } : {}),
             sourceType: 'CUSTOMER_RETURN',
             referenceId: ret.id,
             occurredAt: now,

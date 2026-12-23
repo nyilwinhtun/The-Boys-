@@ -163,8 +163,11 @@ export async function getBusinessFinancialReport(branchId?: string): Promise<Fin
 
   const paymentBreakdown = { CASH: 0, KBZPAY: 0, WAVEPAY: 0 }
   for (const p of payments) {
-    if (p.direction === 'IN' && !p.isReversal && getBusinessMonthString(p.occurredAt) === monthStr) {
+    if (getBusinessMonthString(p.occurredAt) !== monthStr) continue
+    if (p.direction === 'IN' && !p.isReversal) {
       paymentBreakdown[p.method] += p.amount
+    } else if (p.direction === 'OUT' && p.isReversal && p.referenceType === 'SALE') {
+      paymentBreakdown[p.method] = Math.max(0, paymentBreakdown[p.method] - p.amount)
     }
   }
 
