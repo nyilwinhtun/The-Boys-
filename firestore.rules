@@ -111,25 +111,33 @@ service cloud.firestore {
     // Protected IMEI acquisition costs: readable ONLY by Owner & Accountant
     match /imeiFinancials/{imei} {
       allow read: if isOwner() || isAccountant();
-      allow create, update: if isOwner()
-        || isAccountant()
-        || (isActiveUser()
-          && userData().role in ['BRANCH_MANAGER', 'STOCK_STAFF']
-          && canAccessBranch(request.resource.data.branchId));
+      allow create: if isValidBranchId(request.resource.data.branchId)
+        && (isOwner()
+          || isAccountant()
+          || (isActiveUser()
+            && userData().role in ['BRANCH_MANAGER', 'STOCK_STAFF']
+            && canAccessBranch(request.resource.data.branchId)));
+      allow update: if (isOwner() || isAccountant())
+        && isValidBranchId(request.resource.data.branchId)
+        && request.resource.data.branchId == resource.data.branchId;
       allow delete: if false;
     }
 
     // Immutable Stock Ledger (cost fields stripped before sync; costs live in stockLedgerFinancials)
     match /stockLedger/{entryId} {
       allow read: if isOwner() || isAccountant() || canAccessBranch(resource.data.branchId);
-      allow create: if isActiveUser() && canAccessBranch(request.resource.data.branchId);
+      allow create: if isActiveUser()
+        && isValidBranchId(request.resource.data.branchId)
+        && canAccessBranch(request.resource.data.branchId);
       allow update, delete: if false;
     }
 
     // Protected Stock Ledger costs: readable ONLY by Owner & Accountant
     match /stockLedgerFinancials/{entryId} {
       allow read: if isOwner() || isAccountant();
-      allow create: if isActiveUser() && canAccessBranch(request.resource.data.branchId);
+      allow create: if isActiveUser()
+        && isValidBranchId(request.resource.data.branchId)
+        && canAccessBranch(request.resource.data.branchId);
       allow update, delete: if false;
     }
 
@@ -143,16 +151,26 @@ service cloud.firestore {
     }
 
     // Sales (cost/profit fields stripped before sync; costs live in saleFinancials)
+    function saleUpdatePreservesCoreFields() {
+      return request.resource.data.sale is map
+        && resource.data.sale is map
+        && request.resource.data.sale.totalAmount == resource.data.sale.totalAmount
+        && request.resource.data.sale.status == resource.data.sale.status
+        && !('totalCost' in request.resource.data.sale);
+    }
+
     match /sales/{saleId} {
       allow read: if isOwner() || isAccountant() || canAccessBranch(resource.data.branchId);
-      allow create: if isActiveUser() && canAccessBranch(request.resource.data.branchId);
+      allow create: if isActiveUser()
+        && isValidBranchId(request.resource.data.branchId)
+        && canAccessBranch(request.resource.data.branchId);
       allow update: if (isOwner()
           || isBranchManager(resource.data.branchId)
           || (isActiveUser()
             && userData().role == 'SALES_STAFF'
             && canAccessBranch(resource.data.branchId)
-            && request.resource.data.totalAmount == resource.data.totalAmount
-            && request.resource.data.status == resource.data.status))
+            && saleUpdatePreservesCoreFields()))
+        && isValidBranchId(request.resource.data.branchId)
         && request.resource.data.branchId == resource.data.branchId;
       allow delete: if false;
     }
@@ -160,15 +178,20 @@ service cloud.firestore {
     // Protected Sale Financials (totalCost, unitCost, grossProfit): ONLY Owner & Accountant can read
     match /saleFinancials/{saleId} {
       allow read: if isOwner() || isAccountant();
-      allow create: if isActiveUser() && canAccessBranch(request.resource.data.branchId);
+      allow create: if isActiveUser()
+        && isValidBranchId(request.resource.data.branchId)
+        && canAccessBranch(request.resource.data.branchId);
       allow update: if (isOwner() || isAccountant())
+        && isValidBranchId(request.resource.data.branchId)
         && request.resource.data.branchId == resource.data.branchId;
       allow delete: if false;
     }
 
     match /payments/{paymentId} {
       allow read: if isOwner() || isAccountant() || canAccessBranch(resource.data.branchId);
-      allow create: if isActiveUser() && canAccessBranch(request.resource.data.branchId);
+      allow create: if isActiveUser()
+        && isValidBranchId(request.resource.data.branchId)
+        && canAccessBranch(request.resource.data.branchId);
       allow update, delete: if false;
     }
 

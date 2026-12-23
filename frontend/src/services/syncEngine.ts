@@ -226,23 +226,17 @@ async function syncSingleRecordToFirestore(
   if (item.entityType === 'IMEI_UNIT' && item.operation === 'UPDATE') {
     const unit = item.payload.unit as Record<string, unknown> | undefined
     const imei = (unit?.imei as string) ?? item.entityId
-    const { publicUnit, financialDoc } = stripImeiUnitCost(unit ?? {})
+    const { publicUnit } = stripImeiUnitCost(unit ?? {})
     const unitBranchId = typeof unit?.branchId === 'string' ? unit.branchId : undefined
 
     await runTransaction(firestore, async (tx) => {
+      // IMEI acquisition cost is finalized on CREATE; operational updates only touch public imeiUnits.
       tx.set(doc(firestore, 'imeiUnits', imei), {
         ...publicUnit,
         ...(unitBranchId ? { branchId: unitBranchId } : {}),
         idempotencyKey: item.idempotencyKey,
         syncedAt: new Date().toISOString(),
       }, { merge: true })
-      if (financialDoc && unitBranchId) {
-        tx.set(doc(firestore, 'imeiFinancials', imei), {
-          ...financialDoc,
-          idempotencyKey: item.idempotencyKey,
-          syncedAt: new Date().toISOString(),
-        }, { merge: true })
-      }
     })
     return { status: 'SYNCED' }
   }
@@ -265,7 +259,8 @@ async function syncSingleRecordToFirestore(
     if (item.entityType === 'SALE') {
       const stripped = stripSaleCosts(item.payload)
       payloadToWrite = stripped.publicPayload
-      if (stripped.financialDoc) {
+      // Sale cost records are created once on SALE CREATE; UPDATE/VOID (e.g. due collection) must not touch saleFinancials.
+      if (item.operation === 'CREATE' && stripped.financialDoc) {
         tx.set(
           doc(firestore, 'saleFinancials', item.entityId),
           {

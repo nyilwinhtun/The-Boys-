@@ -871,4 +871,79 @@ describe('The Boys Mobile POS — Core Business & Database Integrity', () => {
     const resolved = await db.syncOutbox.get(anyOutbox!.id)
     expect(resolved?.status).toBe('SYNCED')
   })
+
+  it('omits totalCost from SALE UPDATE and VOID syncOutbox payloads so Sales Staff cannot trigger saleFinancials writes', async () => {
+    const shopA = await createLocation({
+      type: 'BRANCH',
+      code: 'SHOP-A',
+      name: 'Shop A',
+      warehouseCode: 'WH-A',
+      warehouseName: 'Shop A Stock',
+    })
+    const whA = shopA.warehouses[0]!
+    const acc = await createProduct({
+      sku: 'CASE-1',
+      name: 'Phone Case',
+      category: 'Accessories',
+      trackingMode: 'QUANTITY',
+      variant: { sku: 'CASE-1-BLK', costingMethod: 'WEIGHTED_AVERAGE', retailPrice: 30_000 },
+    })
+    const accVar = (await db.variants.where('productId').equals(acc.id).toArray())[0]!
+
+    const salesStaff: UserProfileRecord = {
+      id: 'sales_a',
+      username: 'sales_a',
+      fullName: 'Sales A',
+      role: 'SALES_STAFF',
+      branchId: shopA.branch.id,
+      maxDiscountPercent: 5,
+      status: 'ACTIVE',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+
+    await registerQuantityOpeningStock(
+      { branchId: shopA.branch.id, warehouseId: whA.id, variantId: accVar.id, quantity: 5, costKnown: true, unitCost: 15_000 },
+      ownerUser,
+    )
+
+    const partialSale = await createSale(
+      {
+        branchId: shopA.branch.id,
+        warehouseId: whA.id,
+        customerName: 'Credit Buyer',
+        items: [{ variantId: accVar.id, trackingMode: 'QUANTITY', quantity: 2, unitPrice: 30_000 }],
+        payments: [{ method: 'CASH', amount: 20_000 }],
+        allowPartialPayment: true,
+      },
+      salesStaff,
+    )
+
+    await recordSaleDueCollection(
+      { saleId: partialSale.sale.id, method: 'CASH', amount: 40_000 },
+      salesStaff,
+    )
+
+    const saleUpdates = await db.syncOutbox
+      .where('entityType')
+      .equals('SALE')
+      .filter((row) => row.entityId === partialSale.sale.id && row.operation === 'UPDATE')
+      .toArray()
+    expect(saleUpdates).toHaveLength(1)
+    const updateSalePayload = saleUpdates[0]!.payload.sale as Record<string, unknown>
+    expect(updateSalePayload.paidAmount).toBe(60_000)
+    expect(updateSalePayload.paymentStatus).toBe('PAID')
+    expect(updateSalePayload).not.toHaveProperty('totalCost')
+
+    await voidSale(partialSale.sale.id, 'Customer cancelled', ownerUser)
+    const saleVoids = await db.syncOutbox
+      .where('entityType')
+      .equals('SALE')
+      .filter((row) => row.entityId === partialSale.sale.id && row.operation === 'VOID')
+      .toArray()
+    expect(saleVoids).toHaveLength(1)
+    const voidSalePayload = saleVoids[0]!.payload.sale as Record<string, unknown>
+    expect(voidSalePayload.status).toBe('VOIDED')
+    expect(voidSalePayload).not.toHaveProperty('totalCost')
+  })
 })

@@ -593,13 +593,14 @@ export async function voidSale(
           reason: cleanReason,
         }),
       )
+      const { totalCost: _omittedCost, ...publicVoidedSale } = voidedSale
       await db.syncOutbox.add(
         buildSyncOutboxRecord({
           idempotencyKey: createOutboxIdempotencyKey('pos', 'SALE', sale.id, 'VOID', now),
           entityType: 'SALE',
           entityId: sale.id,
           operation: 'VOID',
-          payload: { sale: voidedSale },
+          payload: { sale: publicVoidedSale },
           createdAt: now,
         }),
       )
@@ -679,13 +680,14 @@ export async function recordSaleDueCollection(
         reason: input.note || `Due collection for ${sale.receiptNumber}`,
       }),
     )
+    const { totalCost: _omittedCost, ...publicSaleUpdate } = updated
     await db.syncOutbox.add(
       buildSyncOutboxRecord({
         idempotencyKey: createOutboxIdempotencyKey('pos', 'SALE', sale.id, 'UPDATE', now),
         entityType: 'SALE',
         entityId: sale.id,
         operation: 'UPDATE',
-        payload: { sale: updated },
+        payload: { sale: publicSaleUpdate },
         createdAt: now,
       }),
     )
