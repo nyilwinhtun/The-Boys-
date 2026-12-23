@@ -1,4 +1,4 @@
-export { db, LOCAL_DATABASE_NAME, LOCAL_DATABASE_VERSION, checkLocalDatabaseHealth } from './db'
+export { db, TheBoysLocalDatabase, LOCAL_DATABASE_NAME, LOCAL_DATABASE_VERSION, checkLocalDatabaseHealth } from './db'
 export type { LocalDatabaseHealth } from './db'
 export {
   LOCAL_DEVICE_ID,

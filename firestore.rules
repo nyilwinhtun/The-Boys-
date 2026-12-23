@@ -1,0 +1,175 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(userDocPath());
+    }
+
+    function userData() {
+      return get(userDocPath()).data;
+    }
+
+    function isActiveUser() {
+      return hasUserDoc() && userData().status == 'ACTIVE';
+    }
+
+    function isOwner() {
+      return isActiveUser() && userData().role == 'OWNER';
+    }
+
+    function isAccountant() {
+      return isActiveUser() && userData().role == 'ACCOUNTANT';
+    }
+
+    function isBranchManager(branchId) {
+      return isActiveUser() && userData().role == 'BRANCH_MANAGER' && userData().branchId == branchId;
+    }
+
+    function canAccessBranch(branchId) {
+      return isOwner() || isAccountant() || !('branchId' in userData()) || userData().branchId == branchId;
+    }
+
+    // Staff profiles: never allow self-registration or client role escalation.
+    match /users/{uid} {
+      allow read: if isActiveUser() && (request.auth.uid == uid || isOwner());
+      allow create, update, delete: if isOwner();
+    }
+
+    // Branches & Warehouses
+    match /branches/{branchId} {
+      allow read: if isActiveUser();
+      allow write: if isOwner();
+    }
+
+    match /warehouses/{warehouseId} {
+      allow read: if isActiveUser();
+      allow write: if isOwner();
+    }
+
+    // Products & Variants
+    match /products/{productId} {
+      allow read: if isActiveUser();
+      allow write: if isOwner() || (isActiveUser() && userData().role in ['BRANCH_MANAGER', 'STOCK_STAFF']);
+    }
+
+    match /variants/{variantId} {
+      allow read: if isActiveUser();
+      allow write: if isOwner() || (isActiveUser() && userData().role in ['BRANCH_MANAGER', 'STOCK_STAFF']);
+    }
+
+    // Global IMEI uniqueness registry: create-only, never overwrite an existing IMEI
+    match /imeiRegistry/{imei} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser() && !exists(/databases/$(database)/documents/imeiRegistry/$(imei));
+      allow update, delete: if false;
+    }
+
+    match /imeiUnits/{imei} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser();
+      allow update: if isActiveUser() && canAccessBranch(resource.data.branchId);
+      allow delete: if false;
+    }
+
+    // Immutable Stock Ledger: append-only
+    match /stockLedger/{entryId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser() && canAccessBranch(request.resource.data.branchId);
+      allow update, delete: if false;
+    }
+
+    // Immutable Audit Logs: append-only
+    match /auditLogs/{logId} {
+      allow read: if isOwner() || isAccountant();
+      allow create: if isActiveUser();
+      allow update, delete: if false;
+    }
+
+    // Sales & Payments
+    match /sales/{saleId} {
+      allow read: if isActiveUser() && canAccessBranch(resource.data.branchId);
+      allow create: if isActiveUser() && canAccessBranch(request.resource.data.branchId);
+      allow update: if isOwner() || isBranchManager(resource.data.branchId);
+      allow delete: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isActiveUser() && canAccessBranch(resource.data.branchId);
+      allow create: if isActiveUser() && canAccessBranch(request.resource.data.branchId);
+      allow update, delete: if false;
+    }
+
+    // Purchases & Suppliers
+    match /suppliers/{supplierId} {
+      allow read: if isActiveUser();
+      allow write: if isOwner() || (isActiveUser() && userData().role in ['BRANCH_MANAGER', 'STOCK_STAFF', 'ACCOUNTANT']);
+    }
+
+    match /purchases/{purchaseId} {
+      allow read: if isActiveUser() && canAccessBranch(resource.data.branchId);
+      allow create, update: if isOwner() || (isActiveUser() && userData().role in ['BRANCH_MANAGER', 'STOCK_STAFF']);
+      allow delete: if false;
+    }
+
+    // Transfers
+    match /transfers/{transferId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser();
+      allow update: if isOwner() || (isActiveUser() && (userData().canApproveTransfer == true || userData().role in ['BRANCH_MANAGER', 'STOCK_STAFF']));
+      allow delete: if false;
+    }
+
+    // Trade-ins, Returns, Warranties
+    match /tradeIns/{tradeInId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser();
+      allow update: if isOwner() || (isActiveUser() && userData().canApproveTradeIn == true);
+      allow delete: if false;
+    }
+
+    match /returns/{returnId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser();
+      allow update: if isOwner() || (isActiveUser() && userData().canInspectReturn == true);
+      allow delete: if false;
+    }
+
+    match /warranties/{warrantyId} {
+      allow read: if isActiveUser();
+      allow create, update: if isActiveUser();
+      allow delete: if false;
+    }
+
+    // Accounting: Cash Accounts, Sessions, Expenses
+    match /cashAccounts/{accountId} {
+      allow read: if isActiveUser();
+      allow write: if isOwner() || isAccountant();
+    }
+
+    match /cashSessions/{sessionId} {
+      allow read: if isActiveUser() && canAccessBranch(resource.data.branchId);
+      allow create, update: if isOwner() || isAccountant() || isBranchManager(request.resource.data.branchId);
+      allow delete: if false;
+    }
+
+    match /expenses/{expenseId} {
+      allow read: if isActiveUser() && canAccessBranch(resource.data.branchId);
+      allow create: if isActiveUser() && canAccessBranch(request.resource.data.branchId);
+      allow update, delete: if false;
+    }
+
+    // Customers
+    match /customers/{customerId} {
+      allow read, create, update: if isActiveUser();
+      allow delete: if false;
+    }
+  }
+}

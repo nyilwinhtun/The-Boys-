@@ -29,6 +29,7 @@ export interface VariantDraft {
   costingMethod: CostingMethod
   retailPrice: number
   wholesalePrice?: number
+  minStockAlert?: number
 }
 
 export interface ProductDraft {
@@ -69,6 +70,9 @@ function validateVariantDraft(input: VariantDraft): void {
   }
   if (input.wholesalePrice !== undefined && (!Number.isInteger(input.wholesalePrice) || input.wholesalePrice < 0)) {
     throw new Error('Wholesale price must be a whole MMK amount equal to or greater than zero.')
+  }
+  if (input.minStockAlert !== undefined && (!Number.isInteger(input.minStockAlert) || input.minStockAlert < 0)) {
+    throw new Error('Minimum stock alert must be a whole number equal to or greater than zero.')
   }
 }
 
@@ -165,6 +169,7 @@ export async function createProduct(input: ProductDraft, actorId = LOCAL_SETUP_A
     costingMethod: variantInput.costingMethod,
     retailPrice: variantInput.retailPrice,
     ...(variantInput.wholesalePrice !== undefined ? { wholesalePrice: variantInput.wholesalePrice } : {}),
+    ...(variantInput.minStockAlert !== undefined ? { minStockAlert: variantInput.minStockAlert } : {}),
     currency: 'MMK',
     status: 'ACTIVE',
     createdAt: now,
@@ -179,12 +184,14 @@ export async function createProduct(input: ProductDraft, actorId = LOCAL_SETUP_A
   const variantOutbox = makeCatalogueOutbox('VARIANT', variant.id, 'CREATE', { variant }, now)
 
   await db.transaction('rw', db.products, db.variants, db.auditLogs, db.syncOutbox, async () => {
-    const [existingProduct, existingVariant] = await Promise.all([
+    const [existingProduct, existingVariant, existingBarcode] = await Promise.all([
       db.products.where('sku').equals(product.sku).first(),
       db.variants.where('sku').equals(variant.sku).first(),
+      variant.barcode ? db.variants.where('barcode').equals(variant.barcode).first() : Promise.resolve(undefined),
     ])
     if (existingProduct) throw new Error(`Product SKU ${product.sku} already exists.`)
     if (existingVariant) throw new Error(`Variant SKU ${variant.sku} already exists.`)
+    if (existingBarcode) throw new Error(`Barcode ${variant.barcode} is already assigned to another variant.`)
 
     await db.products.add(product)
     await db.variants.add(variant)
@@ -238,10 +245,13 @@ export async function createVariant(productId: string, input: VariantDraft, acto
     if (!product || product.status !== 'ACTIVE') throw new Error('An active product is required before adding a variant.')
 
     const sku = normalizeSku(input.sku)
+    const barcode = cleanText(input.barcode)
     if (await db.variants.where('sku').equals(sku).first()) throw new Error(`Variant SKU ${sku} already exists.`)
+    if (barcode && await db.variants.where('barcode').equals(barcode).first()) {
+      throw new Error(`Barcode ${barcode} is already assigned to another variant.`)
+    }
 
     const now = new Date().toISOString()
-    const barcode = cleanText(input.barcode)
     const model = cleanText(input.model)
     const color = cleanText(input.color)
     const storage = cleanText(input.storage)
@@ -256,6 +266,7 @@ export async function createVariant(productId: string, input: VariantDraft, acto
       costingMethod: input.costingMethod,
       retailPrice: input.retailPrice,
       ...(input.wholesalePrice !== undefined ? { wholesalePrice: input.wholesalePrice } : {}),
+      ...(input.minStockAlert !== undefined ? { minStockAlert: input.minStockAlert } : {}),
       currency: 'MMK',
       status: 'ACTIVE',
       createdAt: now,
@@ -289,6 +300,12 @@ export async function updateVariant(
 
     const now = nextIsoTimestamp(current.updatedAt)
     const barcode = cleanText(input.barcode)
+    if (barcode) {
+      const dupBarcode = await db.variants.where('barcode').equals(barcode).first()
+      if (dupBarcode && dupBarcode.id !== current.id) {
+        throw new Error(`Barcode ${barcode} is already assigned to another variant.`)
+      }
+    }
     const model = cleanText(input.model)
     const color = cleanText(input.color)
     const storage = cleanText(input.storage)
@@ -298,6 +315,7 @@ export async function updateVariant(
       color: _oldColor,
       storage: _oldStorage,
       wholesalePrice: _oldWholesalePrice,
+      minStockAlert: _oldMinStockAlert,
       ...base
     } = current
     const updated: ProductVariantRecord = {
@@ -310,6 +328,7 @@ export async function updateVariant(
       costingMethod: input.costingMethod,
       retailPrice: input.retailPrice,
       ...(input.wholesalePrice !== undefined ? { wholesalePrice: input.wholesalePrice } : {}),
+      ...(input.minStockAlert !== undefined ? { minStockAlert: input.minStockAlert } : {}),
       updatedAt: now,
       updatedBy: actorId,
     }
@@ -416,4 +435,71 @@ export async function restoreProduct(productId: string, actorId = LOCAL_SETUP_AC
     }
   })
 }
+
+export type ScanLookupResult =
+  | {
+      type: 'IMEI'
+      imei: string
+      unitStatus: string
+      branchId?: string
+      warehouseId?: string
+      acquisitionCost: number
+      costKnown: boolean
+      variant: ProductVariantRecord
+      product: ProductRecord
+    }
+  | {
+      type: 'VARIANT'
+      variant: ProductVariantRecord
+      product: ProductRecord
+    }
+
+/** Fast USB/Bluetooth barcode & IMEI scanner lookup. */
+export async function findCatalogueOrImeiByScan(rawQuery: string): Promise<ScanLookupResult | null> {
+  const trimmed = rawQuery.trim()
+  if (!trimmed) return null
+
+  const digitsOnly = trimmed.replace(/\D/g, '')
+  if (/^\d{15}$/.test(digitsOnly)) {
+    const reg = await db.imeiRegistry.get(digitsOnly)
+    const unitImei = reg?.unitImei ?? digitsOnly
+    const unit = await db.imeiUnits.get(unitImei)
+    if (unit) {
+      const variant = await db.variants.get(unit.variantId)
+      const product = variant ? await db.products.get(variant.productId) : undefined
+      if (variant && product) {
+        return {
+          type: 'IMEI',
+          imei: unit.imei,
+          unitStatus: unit.status,
+          branchId: unit.branchId,
+          warehouseId: unit.warehouseId,
+          acquisitionCost: unit.acquisitionCost,
+          costKnown: unit.acquisitionCostKnown ?? true,
+          variant,
+          product,
+        }
+      }
+    }
+  }
+
+  const byBarcode = await db.variants.where('barcode').equals(trimmed).first()
+  if (byBarcode && byBarcode.status === 'ACTIVE') {
+    const product = await db.products.get(byBarcode.productId)
+    if (product && product.status === 'ACTIVE') {
+      return { type: 'VARIANT', variant: byBarcode, product }
+    }
+  }
+
+  const bySku = await db.variants.where('sku').equals(trimmed.toUpperCase()).first()
+  if (bySku && bySku.status === 'ACTIVE') {
+    const product = await db.products.get(bySku.productId)
+    if (product && product.status === 'ACTIVE') {
+      return { type: 'VARIANT', variant: bySku, product }
+    }
+  }
+
+  return null
+}
+
 

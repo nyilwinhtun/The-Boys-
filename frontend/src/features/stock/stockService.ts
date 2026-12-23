@@ -365,3 +365,188 @@ export async function listRecentBranchStockMovements(branchId: string, limit = 1
     .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
     .slice(0, limit)
 }
+
+export async function getVariantWarehouseBalance(variantId: string, warehouseId: string): Promise<number> {
+  const entries = await db.stockLedger
+    .where('[variantId+warehouseId]')
+    .equals([variantId, warehouseId])
+    .toArray()
+  return entries.reduce((sum, entry) => sum + entry.quantityDelta, 0)
+}
+
+export async function getVariantWeightedAverageCost(variantId: string): Promise<{ unitCost: number; costKnown: boolean }> {
+  const entries = await db.stockLedger.where('variantId').equals(variantId).toArray()
+  let totalQty = 0
+  let totalCost = 0
+  let hasKnown = false
+  for (const entry of entries) {
+    if (entry.quantityDelta > 0 && entry.costKnown !== false && entry.unitCost !== undefined) {
+      totalQty += entry.quantityDelta
+      totalCost += entry.quantityDelta * entry.unitCost
+      hasKnown = true
+    }
+  }
+  if (!hasKnown || totalQty <= 0) return { unitCost: 0, costKnown: false }
+  return { unitCost: Math.round(totalCost / totalQty), costKnown: true }
+}
+
+export interface AdjustQuantityStockInput {
+  branchId: string
+  warehouseId: string
+  variantId: string
+  quantityDelta: number
+  reason: string
+  actorId: string
+  eventId?: string
+}
+
+export async function adjustQuantityStock(input: AdjustQuantityStockInput): Promise<StockLedgerRecord> {
+  const reason = input.reason.trim()
+  if (!reason) throw new Error('A reason is required for stock adjustments.')
+  if (!Number.isInteger(input.quantityDelta) || input.quantityDelta === 0) {
+    throw new Error('Adjustment quantity must be a non-zero whole number.')
+  }
+
+  return db.transaction(
+    'rw',
+    [db.products, db.variants, db.branches, db.warehouses, db.stockLedger, db.auditLogs, db.syncOutbox],
+    async () => {
+      const [branch, warehouse, variant] = await Promise.all([
+        db.branches.get(input.branchId),
+        db.warehouses.get(input.warehouseId),
+        db.variants.get(input.variantId),
+      ])
+      if (!branch || branch.status !== 'ACTIVE') throw new Error('Active branch is required.')
+      if (!warehouse || warehouse.status !== 'ACTIVE' || warehouse.branchId !== branch.id) {
+        throw new Error('Active warehouse belonging to this branch is required.')
+      }
+      if (!variant || variant.status !== 'ACTIVE') throw new Error('Active variant is required.')
+      const product = await db.products.get(variant.productId)
+      if (!product || product.trackingMode !== 'QUANTITY') {
+        throw new Error('Quantity stock adjustment applies only to quantity-tracked products.')
+      }
+
+      if (input.quantityDelta < 0) {
+        const currentBalance = await getVariantWarehouseBalance(variant.id, warehouse.id)
+        if (currentBalance + input.quantityDelta < 0) {
+          throw new Error(`Insufficient stock in ${warehouse.name}. Available: ${currentBalance}.`)
+        }
+      }
+
+      const now = new Date().toISOString()
+      const eventId = input.eventId?.trim() || createLocalId('adj')
+      return writeStockLedgerEntryInTransaction(
+        {
+          eventId,
+          variantId: variant.id,
+          warehouseId: warehouse.id,
+          branchId: branch.id,
+          trackingMode: 'QUANTITY',
+          quantityDelta: input.quantityDelta,
+          sourceType: 'ADJUSTMENT',
+          referenceId: `ADJ-${eventId}`,
+          occurredAt: now,
+          actorId: input.actorId,
+          deviceId: LOCAL_STOCK_DEVICE_ID,
+          note: reason,
+        },
+        { auditReason: reason },
+      )
+    },
+  )
+}
+
+export interface LowStockAlertItem {
+  branchId: string
+  branchName: string
+  variantId: string
+  productName: string
+  variantSku: string
+  quantityOnHand: number
+  minStockAlert: number
+}
+
+export async function listLowStockAlerts(branchId?: string): Promise<LowStockAlertItem[]> {
+  const [branches, products, variants, ledger] = await Promise.all([
+    db.branches.where('status').equals('ACTIVE').toArray(),
+    db.products.where('status').equals('ACTIVE').toArray(),
+    db.variants.where('status').equals('ACTIVE').toArray(),
+    branchId ? db.stockLedger.where('branchId').equals(branchId).toArray() : db.stockLedger.toArray(),
+  ])
+
+  const branchById = new Map(branches.map((b) => [b.id, b]))
+  const productById = new Map(products.map((p) => [p.id, p]))
+
+  const qtyMap = new Map<string, number>()
+  for (const row of ledger) {
+    const key = `${row.branchId}::${row.variantId}`
+    qtyMap.set(key, (qtyMap.get(key) ?? 0) + row.quantityDelta)
+  }
+
+  const alerts: LowStockAlertItem[] = []
+  const targetBranches = branchId ? branches.filter((b) => b.id === branchId) : branches
+  for (const branch of targetBranches) {
+    if (branch.type !== 'BRANCH') continue
+    for (const variant of variants) {
+      const product = productById.get(variant.productId)
+      if (!product || product.trackingMode !== 'QUANTITY') continue
+      const minAlert = variant.minStockAlert ?? 0
+      if (minAlert <= 0) continue
+      const onHand = qtyMap.get(`${branch.id}::${variant.id}`) ?? 0
+      if (onHand <= minAlert) {
+        const b = branchById.get(branch.id)
+        if (!b) continue
+        alerts.push({
+          branchId: branch.id,
+          branchName: b.name,
+          variantId: variant.id,
+          productName: product.name,
+          variantSku: variant.sku,
+          quantityOnHand: onHand,
+          minStockAlert: minAlert,
+        })
+      }
+    }
+  }
+  return alerts.sort((a, b) => a.quantityOnHand - b.quantityOnHand)
+}
+
+export async function listImeiUnits(filters?: {
+  branchId?: string
+  status?: ImeiUnitRecord['status']
+  query?: string
+}): Promise<Array<ImeiUnitRecord & { productName?: string; variantLabel?: string }>> {
+  const [units, variants, products] = await Promise.all([
+    filters?.branchId
+      ? db.imeiUnits.where('branchId').equals(filters.branchId).toArray()
+      : db.imeiUnits.toArray(),
+    db.variants.toArray(),
+    db.products.toArray(),
+  ])
+  const variantById = new Map(variants.map((v) => [v.id, v]))
+  const productById = new Map(products.map((p) => [p.id, p]))
+  const q = filters?.query?.trim().toLowerCase()
+
+  return units
+    .filter((u) => {
+      if (filters?.status && u.status !== filters.status) return false
+      if (q) {
+        const v = variantById.get(u.variantId)
+        const p = v ? productById.get(v.productId) : undefined
+        const hay = `${u.imei} ${u.secondaryImei ?? ''} ${p?.name ?? ''} ${v?.model ?? ''} ${v?.sku ?? ''}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+    .map((u) => {
+      const v = variantById.get(u.variantId)
+      const p = v ? productById.get(v.productId) : undefined
+      return {
+        ...u,
+        productName: p?.name,
+        variantLabel: [v?.model, v?.storage, v?.color].filter(Boolean).join(' · ') || v?.sku,
+      }
+    })
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+}
+

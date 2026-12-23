@@ -1,19 +1,35 @@
-import { db, LOCAL_DATABASE_VERSION } from '../../data/local'
+import { db, LOCAL_DATABASE_VERSION, type TheBoysLocalDatabase } from '../../data/local'
 import type {
   AppMetaRecord,
   AuditLogRecord,
   BranchRecord,
+  CashAccountRecord,
+  CashSessionRecord,
+  CustomerRecord,
+  ExpenseRecord,
   ImeiRegistryRecord,
   ImeiUnitRecord,
+  PaymentRecord,
   ProductRecord,
   ProductVariantRecord,
+  PurchaseItemRecord,
+  PurchaseRecord,
+  ReturnRecord,
+  SaleItemRecord,
+  SaleRecord,
   StockLedgerRecord,
+  SupplierRecord,
   SyncOutboxRecord,
+  TradeInRecord,
+  TransferItemRecord,
+  TransferRecord,
+  UserProfileRecord,
   WarehouseRecord,
-} from '../../data/local'
+  WarrantyRecord,
+} from '../../data/local/types'
 
 export const LOCAL_BACKUP_FORMAT = 'THE_BOYS_MOBILE_LOCAL_BACKUP'
-export const LOCAL_BACKUP_VERSION = 1
+export const LOCAL_BACKUP_VERSION = 2
 
 export interface LocalBackupData {
   products: ProductRecord[]
@@ -26,6 +42,23 @@ export interface LocalBackupData {
   auditLogs: AuditLogRecord[]
   syncOutbox: SyncOutboxRecord[]
   appMeta: AppMetaRecord[]
+  // Version 2 tables (optional when importing v1 backups)
+  users?: UserProfileRecord[]
+  suppliers?: SupplierRecord[]
+  customers?: CustomerRecord[]
+  purchases?: PurchaseRecord[]
+  purchaseItems?: PurchaseItemRecord[]
+  sales?: SaleRecord[]
+  saleItems?: SaleItemRecord[]
+  payments?: PaymentRecord[]
+  cashAccounts?: CashAccountRecord[]
+  cashSessions?: CashSessionRecord[]
+  expenses?: ExpenseRecord[]
+  transfers?: TransferRecord[]
+  transferItems?: TransferItemRecord[]
+  tradeIns?: TradeInRecord[]
+  returns?: ReturnRecord[]
+  warranties?: WarrantyRecord[]
 }
 
 export interface LocalBackupSnapshot {
@@ -34,6 +67,7 @@ export interface LocalBackupSnapshot {
   appName: string
   schemaVersion: number
   exportedAt: string
+  checksum?: string
   data: LocalBackupData
 }
 
@@ -50,11 +84,31 @@ export interface LocalRecordCounts {
   appMeta: number
 }
 
+async function computeBackupChecksum(data: LocalBackupData): Promise<string> {
+  const json = JSON.stringify(data)
+  const bytes = new TextEncoder().encode(json)
+  if (globalThis.crypto?.subtle) {
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+  }
+  let hash = 2166136261
+  for (let i = 0; i < bytes.length; i++) {
+    hash ^= bytes[i]!
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
 export async function createLocalBackup(): Promise<LocalBackupSnapshot> {
   await db.open()
   const [
     products, variants, branches, warehouses, imeiUnits,
     imeiRegistry, stockLedger, auditLogs, syncOutbox, appMeta,
+    users, suppliers, customers, purchases, purchaseItems,
+    sales, saleItems, payments, cashAccounts, cashSessions,
+    expenses, transfers, transferItems, tradeIns, returns, warranties,
   ] = await Promise.all([
     db.products.toArray(),
     db.variants.toArray(),
@@ -66,7 +120,32 @@ export async function createLocalBackup(): Promise<LocalBackupSnapshot> {
     db.auditLogs.toArray(),
     db.syncOutbox.toArray(),
     db.appMeta.toArray(),
+    db.users.toArray(),
+    db.suppliers.toArray(),
+    db.customers.toArray(),
+    db.purchases.toArray(),
+    db.purchaseItems.toArray(),
+    db.sales.toArray(),
+    db.saleItems.toArray(),
+    db.payments.toArray(),
+    db.cashAccounts.toArray(),
+    db.cashSessions.toArray(),
+    db.expenses.toArray(),
+    db.transfers.toArray(),
+    db.transferItems.toArray(),
+    db.tradeIns.toArray(),
+    db.returns.toArray(),
+    db.warranties.toArray(),
   ])
+
+  const data: LocalBackupData = {
+    products, variants, branches, warehouses, imeiUnits,
+    imeiRegistry, stockLedger, auditLogs, syncOutbox, appMeta,
+    users, suppliers, customers, purchases, purchaseItems,
+    sales, saleItems, payments, cashAccounts, cashSessions,
+    expenses, transfers, transferItems, tradeIns, returns, warranties,
+  }
+  const checksum = await computeBackupChecksum(data)
 
   return {
     format: LOCAL_BACKUP_FORMAT,
@@ -74,10 +153,8 @@ export async function createLocalBackup(): Promise<LocalBackupSnapshot> {
     appName: 'The Boys Mobile',
     schemaVersion: db.verno,
     exportedAt: new Date().toISOString(),
-    data: {
-      products, variants, branches, warehouses, imeiUnits,
-      imeiRegistry, stockLedger, auditLogs, syncOutbox, appMeta,
-    },
+    checksum,
+    data,
   }
 }
 
@@ -118,16 +195,23 @@ const STOCK_SOURCE_TYPES = [
   'OPENING_BALANCE',
   'GOODS_RECEIPT',
   'SALE',
+  'SALE_VOID',
   'TRANSFER_IN',
   'TRANSFER_OUT',
+  'TRANSFER_DISCREPANCY',
   'CUSTOMER_RETURN',
   'TRADE_IN',
+  'PURCHASE_RETURN',
   'ADJUSTMENT',
 ] as const
 const SYNC_STATUSES = ['PENDING', 'SYNCING', 'SYNCED', 'FAILED', 'CONFLICT', 'NEEDS_REVIEW'] as const
 const AUDIT_ACTIONS = ['CREATE', 'UPDATE', 'ARCHIVE', 'RESTORE', 'APPROVE', 'REJECT', 'APPEND', 'VOID'] as const
-const SYNC_ENTITY_TYPES = ['PRODUCT', 'VARIANT', 'IMEI_UNIT', 'STOCK_LEDGER', 'AUDIT_LOG', 'BRANCH', 'WAREHOUSE'] as const
-const SYNC_OPERATIONS = ['CREATE', 'UPDATE', 'ARCHIVE', 'APPEND'] as const
+const SYNC_ENTITY_TYPES = [
+  'PRODUCT', 'VARIANT', 'IMEI_UNIT', 'STOCK_LEDGER', 'AUDIT_LOG', 'BRANCH', 'WAREHOUSE',
+  'USER_PROFILE', 'SUPPLIER', 'CUSTOMER', 'PURCHASE', 'SALE', 'PAYMENT', 'EXPENSE',
+  'TRANSFER', 'TRADE_IN', 'RETURN', 'WARRANTY', 'CASH_ACCOUNT', 'CASH_SESSION',
+] as const
+const SYNC_OPERATIONS = ['CREATE', 'UPDATE', 'ARCHIVE', 'APPEND', 'VOID'] as const
 const IMEI_PATTERN = /^\d{15}$/
 
 function failValidation(message: string): never {
@@ -245,10 +329,10 @@ export function validateLocalBackup(value: unknown): LocalBackupSnapshot {
   if (!isRecord(value) || value.format !== LOCAL_BACKUP_FORMAT) {
     throw new Error('This is not a The Boys Mobile backup file.')
   }
-  if (value.backupVersion !== LOCAL_BACKUP_VERSION) {
+  if (value.backupVersion !== 1 && value.backupVersion !== LOCAL_BACKUP_VERSION) {
     throw new Error('This backup format version is not supported by this app.')
   }
-  if (value.schemaVersion !== LOCAL_DATABASE_VERSION) {
+  if (value.schemaVersion !== 1 && value.schemaVersion !== LOCAL_DATABASE_VERSION) {
     throw new Error(
       `Database version mismatch. Backup: ${String(value.schemaVersion)}, app: ${LOCAL_DATABASE_VERSION}.`,
     )
@@ -544,50 +628,113 @@ export function parseLocalBackupText(text: string): LocalBackupSnapshot {
   return validateLocalBackup(parsed)
 }
 
+export async function verifyBackupChecksum(snapshot: LocalBackupSnapshot): Promise<boolean> {
+  if (!snapshot.checksum) return true
+  const computed = await computeBackupChecksum(snapshot.data)
+  return computed === snapshot.checksum
+}
+
 /**
  * Replaces all local tables inside one IndexedDB transaction.
  * If any write fails, IndexedDB rolls the transaction back.
  */
-export async function restoreLocalBackup(snapshot: LocalBackupSnapshot): Promise<void> {
+export async function restoreLocalBackup(
+  snapshot: LocalBackupSnapshot,
+  targetDb: TheBoysLocalDatabase = db,
+): Promise<void> {
   const validated = validateLocalBackup(snapshot)
+  const checksumOk = await verifyBackupChecksum(validated)
+  if (!checksumOk) {
+    throw new Error('Backup integrity check failed: checksum mismatch. File may be corrupted or modified.')
+  }
 
-  await db.transaction(
+  await targetDb.transaction(
     'rw',
     [
-      db.products,
-      db.variants,
-      db.branches,
-      db.warehouses,
-      db.imeiUnits,
-      db.imeiRegistry,
-      db.stockLedger,
-      db.auditLogs,
-      db.syncOutbox,
-      db.appMeta,
+      targetDb.products,
+      targetDb.variants,
+      targetDb.branches,
+      targetDb.warehouses,
+      targetDb.imeiUnits,
+      targetDb.imeiRegistry,
+      targetDb.stockLedger,
+      targetDb.auditLogs,
+      targetDb.syncOutbox,
+      targetDb.appMeta,
+      targetDb.users,
+      targetDb.suppliers,
+      targetDb.customers,
+      targetDb.purchases,
+      targetDb.purchaseItems,
+      targetDb.sales,
+      targetDb.saleItems,
+      targetDb.payments,
+      targetDb.cashAccounts,
+      targetDb.cashSessions,
+      targetDb.expenses,
+      targetDb.transfers,
+      targetDb.transferItems,
+      targetDb.tradeIns,
+      targetDb.returns,
+      targetDb.warranties,
     ],
     async () => {
-      await db.products.clear()
-      await db.variants.clear()
-      await db.branches.clear()
-      await db.warehouses.clear()
-      await db.imeiUnits.clear()
-      await db.imeiRegistry.clear()
-      await db.stockLedger.clear()
-      await db.auditLogs.clear()
-      await db.syncOutbox.clear()
-      await db.appMeta.clear()
+      await Promise.all([
+        targetDb.products.clear(),
+        targetDb.variants.clear(),
+        targetDb.branches.clear(),
+        targetDb.warehouses.clear(),
+        targetDb.imeiUnits.clear(),
+        targetDb.imeiRegistry.clear(),
+        targetDb.stockLedger.clear(),
+        targetDb.auditLogs.clear(),
+        targetDb.syncOutbox.clear(),
+        targetDb.appMeta.clear(),
+        targetDb.users.clear(),
+        targetDb.suppliers.clear(),
+        targetDb.customers.clear(),
+        targetDb.purchases.clear(),
+        targetDb.purchaseItems.clear(),
+        targetDb.sales.clear(),
+        targetDb.saleItems.clear(),
+        targetDb.payments.clear(),
+        targetDb.cashAccounts.clear(),
+        targetDb.cashSessions.clear(),
+        targetDb.expenses.clear(),
+        targetDb.transfers.clear(),
+        targetDb.transferItems.clear(),
+        targetDb.tradeIns.clear(),
+        targetDb.returns.clear(),
+        targetDb.warranties.clear(),
+      ])
 
       const data = validated.data
-      if (data.products.length) await db.products.bulkAdd(data.products)
-      if (data.variants.length) await db.variants.bulkAdd(data.variants)
-      if (data.branches.length) await db.branches.bulkAdd(data.branches)
-      if (data.warehouses.length) await db.warehouses.bulkAdd(data.warehouses)
-      if (data.imeiUnits.length) await db.imeiUnits.bulkAdd(data.imeiUnits)
-      if (data.imeiRegistry.length) await db.imeiRegistry.bulkAdd(data.imeiRegistry)
-      if (data.stockLedger.length) await db.stockLedger.bulkAdd(data.stockLedger)
-      if (data.auditLogs.length) await db.auditLogs.bulkAdd(data.auditLogs)
-      if (data.syncOutbox.length) await db.syncOutbox.bulkAdd(data.syncOutbox)
-      if (data.appMeta.length) await db.appMeta.bulkAdd(data.appMeta)
+      if (data.products.length) await targetDb.products.bulkAdd(data.products)
+      if (data.variants.length) await targetDb.variants.bulkAdd(data.variants)
+      if (data.branches.length) await targetDb.branches.bulkAdd(data.branches)
+      if (data.warehouses.length) await targetDb.warehouses.bulkAdd(data.warehouses)
+      if (data.imeiUnits.length) await targetDb.imeiUnits.bulkAdd(data.imeiUnits)
+      if (data.imeiRegistry.length) await targetDb.imeiRegistry.bulkAdd(data.imeiRegistry)
+      if (data.stockLedger.length) await targetDb.stockLedger.bulkAdd(data.stockLedger)
+      if (data.auditLogs.length) await targetDb.auditLogs.bulkAdd(data.auditLogs)
+      if (data.syncOutbox.length) await targetDb.syncOutbox.bulkAdd(data.syncOutbox)
+      if (data.appMeta.length) await targetDb.appMeta.bulkAdd(data.appMeta)
+      if (data.users?.length) await targetDb.users.bulkAdd(data.users)
+      if (data.suppliers?.length) await targetDb.suppliers.bulkAdd(data.suppliers)
+      if (data.customers?.length) await targetDb.customers.bulkAdd(data.customers)
+      if (data.purchases?.length) await targetDb.purchases.bulkAdd(data.purchases)
+      if (data.purchaseItems?.length) await targetDb.purchaseItems.bulkAdd(data.purchaseItems)
+      if (data.sales?.length) await targetDb.sales.bulkAdd(data.sales)
+      if (data.saleItems?.length) await targetDb.saleItems.bulkAdd(data.saleItems)
+      if (data.payments?.length) await targetDb.payments.bulkAdd(data.payments)
+      if (data.cashAccounts?.length) await targetDb.cashAccounts.bulkAdd(data.cashAccounts)
+      if (data.cashSessions?.length) await targetDb.cashSessions.bulkAdd(data.cashSessions)
+      if (data.expenses?.length) await targetDb.expenses.bulkAdd(data.expenses)
+      if (data.transfers?.length) await targetDb.transfers.bulkAdd(data.transfers)
+      if (data.transferItems?.length) await targetDb.transferItems.bulkAdd(data.transferItems)
+      if (data.tradeIns?.length) await targetDb.tradeIns.bulkAdd(data.tradeIns)
+      if (data.returns?.length) await targetDb.returns.bulkAdd(data.returns)
+      if (data.warranties?.length) await targetDb.warranties.bulkAdd(data.warranties)
     },
   )
 }
