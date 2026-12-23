@@ -15,8 +15,10 @@ import type {
   ProductVariantRecord,
   StockLedgerRecord,
   TrackingMode,
+  UserProfileRecord,
   WarehouseRecord,
 } from '../../data/local'
+import { assertPermission } from '../../services/permissions'
 
 export const OPENING_STOCK_ACTOR_ID = 'LOCAL_OPENING_STOCK'
 export const LOCAL_STOCK_DEVICE_ID = LOCAL_DEVICE_ID
@@ -95,7 +97,9 @@ export interface RegisterImeiOpeningStockInput {
 
 export async function registerQuantityOpeningStock(
   input: RegisterQuantityOpeningStockInput,
+  actor?: UserProfileRecord,
 ): Promise<StockLedgerRecord> {
+  if (actor) assertPermission(actor, 'STOCK_OPENING', input.branchId)
   if (!Number.isInteger(input.quantity) || input.quantity <= 0) {
     throw new Error('Quantity must be a whole number greater than zero.')
   }
@@ -135,7 +139,7 @@ export async function registerQuantityOpeningStock(
           sourceType: 'OPENING_BALANCE',
           referenceId: `OPENING-${eventId}`,
           occurredAt: now,
-          actorId: OPENING_STOCK_ACTOR_ID,
+          actorId: actor?.id ?? OPENING_STOCK_ACTOR_ID,
           deviceId: LOCAL_STOCK_DEVICE_ID,
           note: input.note?.trim() || 'Opening stock count',
         },
@@ -147,7 +151,9 @@ export async function registerQuantityOpeningStock(
 
 export async function registerImeiOpeningStock(
   input: RegisterImeiOpeningStockInput,
+  actor?: UserProfileRecord,
 ): Promise<ImeiUnitRecord> {
+  if (actor) assertPermission(actor, 'STOCK_OPENING', input.branchId)
   const imei = normalizeImei(input.imei)
   const secondaryImei = input.secondaryImei ? normalizeImei(input.secondaryImei) : undefined
 
@@ -237,7 +243,7 @@ export async function registerImeiOpeningStock(
           entityType: 'IMEI_UNIT',
           entityId: imei,
           action: 'CREATE',
-          actorId: OPENING_STOCK_ACTOR_ID,
+          actorId: actor?.id ?? OPENING_STOCK_ACTOR_ID,
           deviceId: LOCAL_STOCK_DEVICE_ID,
           occurredAt: now,
           after: {
@@ -287,7 +293,7 @@ export async function registerImeiOpeningStock(
           sourceType: 'OPENING_BALANCE',
           referenceId: `OPENING-${eventId}`,
           occurredAt: now,
-          actorId: OPENING_STOCK_ACTOR_ID,
+          actorId: actor?.id ?? OPENING_STOCK_ACTOR_ID,
           deviceId: LOCAL_STOCK_DEVICE_ID,
           note: input.note?.trim() || 'Opening phone stock registration',
         },

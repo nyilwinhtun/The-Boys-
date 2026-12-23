@@ -121,10 +121,8 @@ export function hasPermission(
   if (
     targetBranchId
     && actor.role !== 'ACCOUNTANT'
-    && actor.branchId
     && actor.branchId !== targetBranchId
   ) {
-    // Allow receiving transfers into own branch, or requesting from own branch, handled by caller passing the actor's branch
     return false
   }
 

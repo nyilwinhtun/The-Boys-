@@ -9,6 +9,7 @@ import {
   Smartphone,
   Warehouse,
 } from 'lucide-react'
+import { useAppContext } from '../../app/AppContext'
 import { db } from '../../data/local'
 import type {
   ProductRecord,
@@ -63,6 +64,7 @@ function applyImeiInput(
 }
 
 export function StockRegistrationPage() {
+  const { actor } = useAppContext()
   const [locations, setLocations] = useState<LocationWithWarehouses[]>([])
   const [products, setProducts] = useState<ProductRecord[]>([])
   const [variants, setVariants] = useState<ProductVariantRecord[]>([])
@@ -227,11 +229,14 @@ export function StockRegistrationPage() {
       }
 
       if (selectedProduct.trackingMode === 'IMEI') {
-        await registerImeiOpeningStock({
-          ...shared,
-          imei,
-          ...(secondaryImei.trim() ? { secondaryImei } : {}),
-        })
+        await registerImeiOpeningStock(
+          {
+            ...shared,
+            imei,
+            ...(secondaryImei.trim() ? { secondaryImei } : {}),
+          },
+          actor ?? undefined,
+        )
         setNotice('Phone IMEI registered as opening stock in the selected shop.')
         setImei('')
         setSecondaryImei('')
@@ -242,10 +247,13 @@ export function StockRegistrationPage() {
         if (!trimmedQuantity) {
           throw new Error('Physical quantity is required.')
         }
-        await registerQuantityOpeningStock({
-          ...shared,
-          quantity: Number(trimmedQuantity),
-        })
+        await registerQuantityOpeningStock(
+          {
+            ...shared,
+            quantity: Number(trimmedQuantity),
+          },
+          actor ?? undefined,
+        )
         setNotice('Opening quantity stock was recorded in the selected shop.')
         setQuantity('1')
       }

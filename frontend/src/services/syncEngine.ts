@@ -100,7 +100,12 @@ async function syncSingleRecordToFirestore(
           tx.set(reg2Ref, { imei: secondaryImei, unitImei: imei, role: 'SECONDARY', registeredAt: item.createdAt })
         }
         tx.set(reg1Ref, { imei, unitImei: imei, role: 'PRIMARY', registeredAt: item.createdAt })
-        tx.set(doc(firestore, 'imeiUnits', imei), { ...unit, idempotencyKey: item.idempotencyKey }, { merge: true })
+        const unitBranchId = typeof unit?.branchId === 'string' ? unit.branchId : undefined
+        tx.set(doc(firestore, 'imeiUnits', imei), {
+          ...unit,
+          ...(unitBranchId ? { branchId: unitBranchId } : {}),
+          idempotencyKey: item.idempotencyKey,
+        }, { merge: true })
       })
       return { status: 'SYNCED' }
     } catch (err) {
@@ -125,10 +130,25 @@ async function syncSingleRecordToFirestore(
     ) {
       return
     }
+    // Hoist branchId to top-level so Firestore Security Rules can enforce branch isolation
+    const payloadObj = item.payload as Record<string, Record<string, unknown> | unknown>
+    const nestedBranchId =
+      (typeof payloadObj.branchId === 'string' ? payloadObj.branchId : undefined)
+      ?? (payloadObj.sale && typeof (payloadObj.sale as Record<string, unknown>).branchId === 'string' ? (payloadObj.sale as Record<string, unknown>).branchId as string : undefined)
+      ?? (payloadObj.payment && typeof (payloadObj.payment as Record<string, unknown>).branchId === 'string' ? (payloadObj.payment as Record<string, unknown>).branchId as string : undefined)
+      ?? (payloadObj.expense && typeof (payloadObj.expense as Record<string, unknown>).branchId === 'string' ? (payloadObj.expense as Record<string, unknown>).branchId as string : undefined)
+      ?? (payloadObj.session && typeof (payloadObj.session as Record<string, unknown>).branchId === 'string' ? (payloadObj.session as Record<string, unknown>).branchId as string : undefined)
+      ?? (payloadObj.entry && typeof (payloadObj.entry as Record<string, unknown>).branchId === 'string' ? (payloadObj.entry as Record<string, unknown>).branchId as string : undefined)
+      ?? (payloadObj.purchase && typeof (payloadObj.purchase as Record<string, unknown>).branchId === 'string' ? (payloadObj.purchase as Record<string, unknown>).branchId as string : undefined)
+      ?? (payloadObj.account && typeof (payloadObj.account as Record<string, unknown>).branchId === 'string' ? (payloadObj.account as Record<string, unknown>).branchId as string : undefined)
+      ?? (payloadObj.returnRecord && typeof (payloadObj.returnRecord as Record<string, unknown>).branchId === 'string' ? (payloadObj.returnRecord as Record<string, unknown>).branchId as string : undefined)
+      ?? (payloadObj.warranty && typeof (payloadObj.warranty as Record<string, unknown>).branchId === 'string' ? (payloadObj.warranty as Record<string, unknown>).branchId as string : undefined)
+
     tx.set(
       targetRef,
       {
         ...item.payload,
+        ...(nestedBranchId ? { branchId: nestedBranchId } : {}),
         idempotencyKey: item.idempotencyKey,
         syncedAt: new Date().toISOString(),
       },

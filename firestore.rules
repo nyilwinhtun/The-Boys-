@@ -34,7 +34,7 @@ service cloud.firestore {
     }
 
     function canAccessBranch(branchId) {
-      return isOwner() || isAccountant() || !('branchId' in userData()) || userData().branchId == branchId;
+      return isOwner() || isAccountant() || (('branchId' in userData()) && userData().branchId == branchId);
     }
 
     // Staff profiles: never allow self-registration or client role escalation.
@@ -74,7 +74,7 @@ service cloud.firestore {
 
     match /imeiUnits/{imei} {
       allow read: if isActiveUser();
-      allow create: if isActiveUser();
+      allow create: if isOwner() || (isActiveUser() && userData().role in ['BRANCH_MANAGER', 'STOCK_STAFF'] && canAccessBranch(request.resource.data.branchId));
       allow update: if isActiveUser() && canAccessBranch(resource.data.branchId);
       allow delete: if false;
     }
@@ -114,8 +114,8 @@ service cloud.firestore {
     }
 
     match /purchases/{purchaseId} {
-      allow read: if isActiveUser() && canAccessBranch(resource.data.branchId);
-      allow create, update: if isOwner() || (isActiveUser() && userData().role in ['BRANCH_MANAGER', 'STOCK_STAFF']);
+      allow read: if isOwner() || isAccountant() || (isActiveUser() && userData().role in ['BRANCH_MANAGER', 'STOCK_STAFF'] && canAccessBranch(resource.data.branchId));
+      allow create, update: if isOwner() || (isActiveUser() && userData().role in ['BRANCH_MANAGER', 'STOCK_STAFF'] && canAccessBranch(request.resource.data.branchId));
       allow delete: if false;
     }
 
@@ -150,19 +150,19 @@ service cloud.firestore {
 
     // Accounting: Cash Accounts, Sessions, Expenses
     match /cashAccounts/{accountId} {
-      allow read: if isActiveUser();
+      allow read: if isOwner() || isAccountant() || isBranchManager(resource.data.branchId);
       allow write: if isOwner() || isAccountant();
     }
 
     match /cashSessions/{sessionId} {
-      allow read: if isActiveUser() && canAccessBranch(resource.data.branchId);
+      allow read: if isOwner() || isAccountant() || isBranchManager(resource.data.branchId);
       allow create, update: if isOwner() || isAccountant() || isBranchManager(request.resource.data.branchId);
       allow delete: if false;
     }
 
     match /expenses/{expenseId} {
-      allow read: if isActiveUser() && canAccessBranch(resource.data.branchId);
-      allow create: if isActiveUser() && canAccessBranch(request.resource.data.branchId);
+      allow read: if isOwner() || isAccountant() || isBranchManager(resource.data.branchId);
+      allow create: if isOwner() || isAccountant() || isBranchManager(request.resource.data.branchId);
       allow update, delete: if false;
     }
 

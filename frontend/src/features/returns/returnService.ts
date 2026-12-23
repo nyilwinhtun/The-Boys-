@@ -60,6 +60,9 @@ export async function createReturnRequest(
     if (input.refundAmount > item.subtotal) {
       throw new Error('Refund amount cannot exceed the sold item subtotal.')
     }
+    if (input.returnType === 'REFUND' && input.refundAmount > sale.paidAmount) {
+      throw new Error(`Refund amount cannot exceed the amount paid (${sale.paidAmount.toLocaleString()} MMK).`)
+    }
 
     const now = new Date().toISOString()
     const id = createLocalId('ret')
@@ -127,7 +130,6 @@ export async function inspectAndCompleteReturn(
   input: InspectReturnInput,
   actor: UserProfileRecord,
 ): Promise<ReturnRecord> {
-  assertPermission(actor, 'RETURN_INSPECT')
   if (!input.inspectionNotes.trim()) throw new Error('Inspection notes are required.')
 
   return db.transaction(
@@ -147,6 +149,7 @@ export async function inspectAndCompleteReturn(
     async () => {
       const ret = await db.returns.get(input.returnId)
       if (!ret) throw new Error('Return record not found.')
+      assertPermission(actor, 'RETURN_INSPECT', ret.branchId)
       if (ret.status !== 'PENDING_INSPECTION') {
         throw new Error(`Return ${ret.returnNumber} has already been processed (${ret.status}).`)
       }

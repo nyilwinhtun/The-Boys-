@@ -51,6 +51,7 @@ export async function getBusinessFinancialReport(branchId?: string): Promise<Fin
     imeiUnits,
     stockLedger,
     sales,
+    saleItems,
     returns,
     expenses,
     payments,
@@ -66,6 +67,7 @@ export async function getBusinessFinancialReport(branchId?: string): Promise<Fin
     db.imeiUnits.toArray(),
     db.stockLedger.toArray(),
     branchId ? db.sales.where('branchId').equals(branchId).toArray() : db.sales.toArray(),
+    db.saleItems.toArray(),
     branchId ? db.returns.where('branchId').equals(branchId).toArray() : db.returns.toArray(),
     branchId ? db.expenses.where('branchId').equals(branchId).toArray() : db.expenses.toArray(),
     branchId ? db.payments.where('branchId').equals(branchId).toArray() : db.payments.toArray(),
@@ -79,11 +81,22 @@ export async function getBusinessFinancialReport(branchId?: string): Promise<Fin
   const productById = new Map(products.map((p) => [p.id, p]))
   const variantById = new Map(variants.map((v) => [v.id, v]))
 
-  // Refunds per sale (completed returns)
+  // Refunds & restocked COGS credits per sale (completed returns)
+  const saleItemById = new Map(saleItems.map((si) => [si.id, si]))
   const refundBySaleId = new Map<string, number>()
+  const restockedCostBySaleId = new Map<string, number>()
   for (const r of returns) {
     if (r.status === 'COMPLETED' && r.returnType === 'REFUND') {
       refundBySaleId.set(r.saleId, (refundBySaleId.get(r.saleId) ?? 0) + r.refundAmount)
+    }
+    if (r.status === 'COMPLETED' && r.restocked) {
+      const si = saleItemById.get(r.saleItemId)
+      if (si) {
+        restockedCostBySaleId.set(
+          r.saleId,
+          (restockedCostBySaleId.get(r.saleId) ?? 0) + si.unitCost * r.quantity,
+        )
+      }
     }
   }
 
@@ -112,8 +125,10 @@ export async function getBusinessFinancialReport(branchId?: string): Promise<Fin
   for (const sale of sales) {
     if (sale.status === 'VOIDED') continue
     const refund = refundBySaleId.get(sale.id) ?? 0
+    const restockedCostCredit = restockedCostBySaleId.get(sale.id) ?? 0
     const netRevenue = Math.max(0, sale.totalAmount - refund)
-    const grossProfit = netRevenue - sale.totalCost
+    const netCost = Math.max(0, sale.totalCost - restockedCostCredit)
+    const grossProfit = netRevenue - netCost
     const saleDate = getBusinessDateString(sale.occurredAt)
     const saleMonth = getBusinessMonthString(sale.occurredAt)
 

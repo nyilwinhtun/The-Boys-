@@ -515,4 +515,99 @@ describe('The Boys Mobile POS — Core Business & Database Integrity', () => {
     expect(await testDb.products.count()).toBe(1)
     await testDb.delete()
   })
+
+  it('enforces branch isolation without branchId, credits restocked return COGS, and protects opening stock', async () => {
+    const shopA = await createLocation({
+      type: 'BRANCH',
+      code: 'SHOP-A',
+      name: 'Shop A',
+      warehouseCode: 'WH-A',
+      warehouseName: 'Shop A Stock',
+    })
+    const whA = shopA.warehouses[0]!
+
+    const staffNoBranch: UserProfileRecord = {
+      ...ownerUser,
+      id: 'staff_no_branch',
+      role: 'SALES_STAFF',
+      canApproveTradeIn: false,
+      canInspectReturn: false,
+      canApproveTransfer: false,
+    }
+    expect(() => assertPermission(staffNoBranch, 'POS_SELL', shopA.branch.id)).toThrow(/Permission denied/i)
+
+    const phone = await createProduct({
+      sku: 'IPH15-TEST',
+      name: 'iPhone 15',
+      category: 'Smartphones',
+      trackingMode: 'IMEI',
+      variant: { sku: 'IPH15-128', costingMethod: 'FIFO', retailPrice: 2_000_000 },
+    })
+    const phoneVar = (await db.variants.where('productId').equals(phone.id).toArray())[0]!
+
+    await expect(
+      registerImeiOpeningStock(
+        {
+          branchId: shopA.branch.id,
+          warehouseId: whA.id,
+          variantId: phoneVar.id,
+          imei: '359999888877771',
+          costKnown: true,
+          unitCost: 1_500_000,
+        },
+        { ...staffNoBranch, branchId: shopA.branch.id },
+      ),
+    ).rejects.toThrow(/Permission denied/i)
+
+    await registerImeiOpeningStock(
+      {
+        branchId: shopA.branch.id,
+        warehouseId: whA.id,
+        variantId: phoneVar.id,
+        imei: '359999888877771',
+        costKnown: true,
+        unitCost: 1_500_000,
+      },
+      ownerUser,
+    )
+
+    const saleRes = await createSale(
+      {
+        branchId: shopA.branch.id,
+        warehouseId: whA.id,
+        items: [{ variantId: phoneVar.id, trackingMode: 'IMEI', imei: '359999888877771', quantity: 1, unitPrice: 2_000_000 }],
+        payments: [{ method: 'CASH', amount: 2_000_000 }],
+      },
+      ownerUser,
+    )
+
+    const retReq = await createReturnRequest(
+      {
+        saleId: saleRes.sale.id,
+        saleItemId: saleRes.items[0]!.id,
+        quantity: 1,
+        returnType: 'REFUND',
+        reason: 'Customer changed mind',
+        refundAmount: 2_000_000,
+        refundMethod: 'CASH',
+      },
+      ownerUser,
+    )
+
+    await inspectAndCompleteReturn(
+      {
+        returnId: retReq.id,
+        approved: true,
+        conditionPassed: true,
+        restockApproved: true,
+        inspectionNotes: 'Mint condition',
+      },
+      ownerUser,
+    )
+
+    const report = await getBusinessFinancialReport(shopA.branch.id)
+    expect(report.todaySales).toBe(0)
+    expect(report.todayProfit).toBe(0)
+    expect(report.monthlyGrossProfit).toBe(0)
+  })
 })

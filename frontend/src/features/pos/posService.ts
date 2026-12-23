@@ -644,6 +644,29 @@ export async function recordSaleDueCollection(
       updatedAt: now,
     }
     await db.sales.put(updated)
+    await db.auditLogs.add(
+      buildAuditLogRecord({
+        entityType: 'SALE',
+        entityId: sale.id,
+        action: 'UPDATE',
+        actorId: actor.id,
+        deviceId: LOCAL_DEVICE_ID,
+        occurredAt: now,
+        before: { paidAmount: sale.paidAmount, paymentStatus: sale.paymentStatus },
+        after: { paidAmount: updated.paidAmount, paymentStatus: updated.paymentStatus },
+        reason: input.note || `Due collection for ${sale.receiptNumber}`,
+      }),
+    )
+    await db.syncOutbox.add(
+      buildSyncOutboxRecord({
+        idempotencyKey: createOutboxIdempotencyKey('pos', 'SALE', sale.id, 'UPDATE', now),
+        entityType: 'SALE',
+        entityId: sale.id,
+        operation: 'UPDATE',
+        payload: { sale: updated },
+        createdAt: now,
+      }),
+    )
     return updated
   })
 }
